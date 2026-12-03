@@ -274,47 +274,66 @@ export function evaluateLiveHardwareReading(
     stoveSession.active &&
     (stoveSession.expiresAt === null || nowMs < stoveSession.expiresAt),
   )
-  const effectivePressure = pressureSuppressed ? 'OK' : gasPressure
+  const isRawPressureLow = gasPressure === 'LOW' || reading.pressureKpa < 1.2
+  const effectivePressure: 'OK' | 'LOW' = pressureSuppressed
+    ? 'OK'
+    : isRawPressureLow
+      ? 'LOW'
+      : 'OK'
 
-  const effectiveGasTankPct =
-    reading.gasTankLevelPct !== undefined
-      ? reading.gasTankLevelPct
-      : Math.max(
-        0,
-        Math.min(
-          100,
-          Math.round(
-            ((reading.pressureKpa - 0.85) /
-              Math.max(0.2, reading.taredBaselineKpa - 0.85)) *
-            80,
-          ),
-        ),
-      )
+  const rawTemp =
+    'rawSlurryTempC' in reading && typeof reading.rawSlurryTempC === 'number'
+      ? reading.rawSlurryTempC
+      : slurryTempC
+  const rawMq =
+    'rawMqAdc' in reading && typeof reading.rawMqAdc === 'number'
+      ? reading.rawMqAdc
+      : undefined
+  const isSensorInvalid =
+    !Number.isFinite(rawTemp) ||
+    rawTemp < -10 ||
+    rawTemp > 85 ||
+    (rawMq !== undefined && (rawMq <= 0 || rawMq >= 4095))
 
-  const isUnrecoverableStall =
-    slurryTempC < 21 && effectivePressure === 'LOW' && effectiveGasTankPct < 15
+  // Red (Action needed): Only when temp < 22°C AND pressure is LOW, or sensor data is invalid/disconnected.
+  // Hypothetical tank % never triggers a false Red alert on its own.
+  const isActionRed = isSensorInvalid || (slurryTempC < 22 && effectivePressure === 'LOW')
+  const isColdSlurry = slurryTempC >= 22 && slurryTempC < 28
+  const isCoolBelow22WithOkPressure = slurryTempC < 22 && effectivePressure === 'OK'
+  const isHighTemp = slurryTempC > 35
 
   const firedSignals: FiredSignal[] = []
 
-  if (isUnrecoverableStall) {
+  if (isSensorInvalid) {
     firedSignals.push({
       code: 'low_temp',
-      labelEn: `Critical digester stall (${slurryTempC.toFixed(1)}°C, tank ${effectiveGasTankPct}%)`,
-      labelKn: `ತೀವ್ರ ಸ್ಥಗಿತಗೊಂಡ ಸ್ಥಿತಿ (${slurryTempC.toFixed(1)}°C, ಟ್ಯಾಂಕ್ ${effectiveGasTankPct}%)`,
-      detailEn: `Slurry temperature dropped to ${slurryTempC.toFixed(1)}°C (< 21.0°C) with gas tank at ${effectiveGasTankPct}% (< 15%).`,
-      detailKn: `ಸ್ಲರಿ ಉಷ್ಣಾಂಶ ${slurryTempC.toFixed(1)}°C (< 21.0°C) ಹಾಗೂ ಗ್ಯಾಸ್ ಟ್ಯಾಂಕ್ ${effectiveGasTankPct}% (< 15%) ಕ್ಕೆ ಇಳಿದಿದೆ.`,
+      labelEn: `Sensor fault or disconnected (${Number.isFinite(rawTemp) ? `${rawTemp.toFixed(1)}°C` : 'NaN'})`,
+      labelKn: `ಸೆನ್ಸರ್ ದೋಷ ಅಥವಾ ಸಂಪರ್ಕ ಕಡಿತಗೊಂಡಿದೆ`,
+      detailEn: `Incoming live sensor values are out of valid physical bounds.`,
+      detailKn: `ಲೈವ್ ಸೆನ್ಸರ್ ಮೌಲ್ಯಗಳು ಮಾನ್ಯ ಮಿತಿಯ ಹೊರಗಿವೆ.`,
       severity: 'critical',
     })
-  } else if (slurryTempC < thresholds.lowTempThresholdC || isRapidTempDrop) {
+  } else if (slurryTempC < 22 && effectivePressure === 'LOW') {
+    firedSignals.push({
+      code: 'low_temp',
+      labelEn: `Critical digester stall (${slurryTempC.toFixed(1)}°C, pressure LOW)`,
+      labelKn: `ತೀವ್ರ ಸ್ಥಗಿತಗೊಂಡ ಸ್ಥಿತಿ (${slurryTempC.toFixed(1)}°C, ಒತ್ತಡ ಕಡಿಮೆ)`,
+      detailEn: `Slurry temperature dropped below 22°C (${slurryTempC.toFixed(1)}°C) with LOW gas pressure (${reading.pressureKpa.toFixed(2)} kPa).`,
+      detailKn: `ಸ್ಲರಿ ಉಷ್ಣಾಂಶ 22°C ಗಿಂತ ಕಡಿಮೆಯಾಗಿದೆ (${slurryTempC.toFixed(1)}°C) ಹಾಗೂ ಗ್ಯಾಸ್ ಒತ್ತಡ ಕಡಿಮೆ ಇದೆ.`,
+      severity: 'critical',
+    })
+  } else if (isColdSlurry || isCoolBelow22WithOkPressure || isHighTemp || isRapidTempDrop) {
     firedSignals.push({
       code: 'temp_falling',
-      labelEn:
-        slurryTempC < thresholds.lowTempThresholdC
-          ? `Cool slurry temperature (${slurryTempC.toFixed(1)}°C)`
+      labelEn: isColdSlurry || isCoolBelow22WithOkPressure
+        ? `Cold slurry temperature (${slurryTempC.toFixed(1)}°C)`
+        : isHighTemp
+          ? `High slurry temperature (${slurryTempC.toFixed(1)}°C)`
           : `Temperature falling (-${tempDropAmount.toFixed(1)}°C)`,
-      labelKn:
-        slurryTempC < thresholds.lowTempThresholdC
-          ? `ತಂಪಾದ ಸ್ಲರಿ ಉಷ್ಣಾಂಶ (${slurryTempC.toFixed(1)}°C)`
+      labelKn: isColdSlurry || isCoolBelow22WithOkPressure
+        ? `ತಂಪಾದ ಸ್ಲರಿ ಉಷ್ಣಾಂಶ (${slurryTempC.toFixed(1)}°C)`
+        : isHighTemp
+          ? `ಹೆಚ್ಚಿನ ಸ್ಲರಿ ಉಷ್ಣಾಂಶ (${slurryTempC.toFixed(1)}°C)`
           : `ಉಷ್ಣಾಂಶ ಇಳಿಕೆಯಾಗುತ್ತಿದೆ (-${tempDropAmount.toFixed(1)}°C)`,
       detailEn: `Slurry temperature is ${slurryTempC.toFixed(1)}°C (trend: ${tempTrend}).`,
       detailKn: `ಸ್ಲರಿ ಉಷ್ಣಾಂಶ ${slurryTempC.toFixed(1)}°C ಇದೆ.`,
@@ -327,8 +346,8 @@ export function evaluateLiveHardwareReading(
       code: 'pressure_falling',
       labelEn: `Gas pressure LOW (${reading.pressureKpa.toFixed(2)} kPa)`,
       labelKn: `ಗ್ಯಾಸ್ ಒತ್ತಡ ಕಡಿಮೆ (${reading.pressureKpa.toFixed(2)} kPa)`,
-      detailEn: `Gas pressure is LOW relative to tared baseline (${reading.taredBaselineKpa.toFixed(2)} kPa).`,
-      detailKn: `ಗ್ಯಾಸ್ ಒತ್ತಡ ಮೂಲ ಮಟ್ಟಕ್ಕಿಂತ ಕಡಿಮೆಯಾಗಿದೆ.`,
+      detailEn: `Gas pressure is ${reading.pressureKpa.toFixed(2)} kPa (< 1.20 kPa threshold).`,
+      detailKn: `ಗ್ಯಾಸ್ ಒತ್ತಡ 1.20 kPa ಗಿಂತ ಕಡಿಮೆಯಾಗಿದೆ.`,
       severity: slurryTempC < 22 ? 'critical' : 'warning',
     })
   }
@@ -353,14 +372,27 @@ export function evaluateLiveHardwareReading(
     previousState === 'Recovery'
 
   let technicianState: TechnicianState = 'Healthy'
-  if (wasWarningOrCritical && tempTrend === 'up' && effectivePressure === 'OK') {
-    technicianState = 'Recovery Verified'
-  } else if (isUnrecoverableStall) {
+  if (isActionRed) {
     technicianState = 'Recovery'
-  } else if (effectivePressure === 'LOW') {
+  } else if (effectivePressure === 'LOW' && slurryTempC >= 28) {
     technicianState = 'Investigate'
-  } else if (slurryTempC < thresholds.lowTempThresholdC || isRapidTempDrop) {
+  } else if (
+    isColdSlurry ||
+    isCoolBelow22WithOkPressure ||
+    isHighTemp ||
+    isRapidTempDrop
+  ) {
     technicianState = 'Watch'
+  } else if (isPhOutOfBand) {
+    technicianState = 'Investigate'
+  } else if (
+    wasWarningOrCritical &&
+    tempTrend === 'up' &&
+    effectivePressure === 'OK' &&
+    slurryTempC >= 28 &&
+    slurryTempC <= 35
+  ) {
+    technicianState = 'Recovery Verified'
   } else {
     technicianState = 'Healthy'
   }

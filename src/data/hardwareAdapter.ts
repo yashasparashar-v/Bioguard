@@ -149,6 +149,26 @@ function estimateMqAdcFromTankPct(tankPct: number): number {
   return Math.max(1, Math.min(4094, Math.round(520 + (tankPct / 100) * 2600)))
 }
 
+function estimatePressureKpaFromMq(mqAdcRaw: number): number {
+  const ratio = Math.max(0, Math.min(1, mqAdcRaw / 4095))
+  if (ratio < 0.25) {
+    // Low pressure range: 0.95 – 1.14 kPa (e.g. ~1.04 kPa when LOW)
+    return Number((0.95 + (ratio / 0.25) * 0.19).toFixed(2))
+  }
+  // Normal pressure range: 1.24 – 1.54 kPa (e.g. ~1.48 kPa when OK)
+  return Number((1.24 + ((ratio - 0.25) / 0.75) * 0.3).toFixed(2))
+}
+
+function estimateHypotheticalTankPctFromMq(mqAdcRaw: number): number {
+  const ratio = Math.max(0, Math.min(1, mqAdcRaw / 4095))
+  if (ratio < 0.25) {
+    // Hypothetical reserve when pressure is LOW: ~25% (18–30%)
+    return Math.round(18 + (ratio / 0.25) * 12)
+  }
+  // Hypothetical reserve when pressure is OK: ~65% (55–80%)
+  return Math.round(55 + ((ratio - 0.25) / 0.75) * 25)
+}
+
 function computeRatePerHour(
   currentC: number,
   previousC: number,
@@ -186,6 +206,10 @@ export function applyDeadbandSmoothing(
     tankDiff <= 2 ? previous.gasTankLevelPct : raw.rawGasTankLevelPct
   const mqAdcRaw =
     tankDiff <= 2 && mqDiffPct <= 2 ? previous.mqAdcRaw : raw.rawMqAdc
+  const pressureKpa =
+    tankDiff <= 2 && mqDiffPct <= 2 ? previous.pressureKpa : raw.pressureKpa
+  const gasPressure =
+    tankDiff <= 2 && mqDiffPct <= 2 ? previous.gasPressure : raw.gasPressure
 
   const delta = slurryTempC - raw.previousSlurryTempC
   const tempTrend = delta >= 0.3 ? 'up' : delta <= -0.3 ? 'down' : 'flat'
@@ -196,6 +220,8 @@ export function applyDeadbandSmoothing(
     tempTrend,
     gasTankLevelPct,
     mqAdcRaw,
+    pressureKpa,
+    gasPressure,
     tempRateCPerHour: computeRatePerHour(
       slurryTempC,
       raw.previousSlurryTempC,
@@ -507,20 +533,17 @@ function parseJsonTelemetry(
   if (tankVal !== undefined) {
     gasTankLevelPct = Math.max(0, Math.min(100, Math.round(tankVal)))
   } else if (mqVal !== undefined || gasFallbackVal !== undefined) {
-    gasTankLevelPct = Math.max(
-      0,
-      Math.min(100, Math.round((mqAdcRaw / 4095) * 100)),
-    )
+    gasTankLevelPct = estimateHypotheticalTankPctFromMq(mqAdcRaw)
   } else if (ppmVal !== undefined) {
     gasTankLevelPct = Math.max(5, Math.min(100, Math.round((ppmVal / 2000) * 100)))
   } else if (kpaVal !== undefined) {
     gasTankLevelPct = estimateTankPctFromPressure(kpaVal, taredBaselineKpa)
   } else {
-    gasTankLevelPct = previous?.rawGasTankLevelPct ?? 50
+    gasTankLevelPct = previous?.rawGasTankLevelPct ?? 65
   }
 
   const pressureKpa =
-    kpaVal ?? Number((0.95 + (gasTankLevelPct / 100) * 0.6).toFixed(2))
+    kpaVal ?? estimatePressureKpaFromMq(mqAdcRaw)
   const rawPressureStr =
     typeof obj.gasPressure === 'string'
       ? obj.gasPressure
@@ -716,8 +739,8 @@ function parseHtmlTelemetry(
     extractedKpa !== undefined && Number.isFinite(extractedKpa)
       ? extractedKpa
       : pressureStateMatch && /low/i.test(pressureStateMatch[1])
-        ? 1.02
-        : Number((0.95 + (gasTankLevelPct / 100) * 0.6).toFixed(2))
+        ? 1.04
+        : estimatePressureKpaFromMq(mqAdcRaw)
 
   const gasPressure: 'OK' | 'LOW' = pressureStateMatch
     ? /low/i.test(pressureStateMatch[1])

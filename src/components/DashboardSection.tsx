@@ -123,6 +123,10 @@ export function DashboardSection({
   >('idle')
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const [techDrawerOpen, setTechDrawerOpen] = useState(false)
+  const [demoPresetsOpen, setDemoPresetsOpen] = useState(false)
+  const [hypotheticalTankOverride, setHypotheticalTankOverride] = useState<
+    number | null
+  >(null)
 
   // Manual pH form state inside technician drawer
   const [phInput, setPhInput] = useState(baseScenario.phCheck.value.toFixed(1))
@@ -264,14 +268,18 @@ export function DashboardSection({
   }, [liveHardwareMode, liveReading, baseScenario.pressure])
 
   const activeGasTankLevelPct = useMemo(() => {
+    if (hypotheticalTankOverride !== null) return hypotheticalTankOverride
     if (!liveHardwareMode || !liveReading) return baseScenario.gasTankLevelPct
     if (typeof liveReading.gasTankLevelPct === 'number') {
       return liveReading.gasTankLevelPct
     }
-    const span = Math.max(0.2, liveReading.taredBaselineKpa - 0.85)
-    const ratio = (liveReading.pressureKpa - 0.85) / span
-    return Math.max(8, Math.min(92, Math.round(ratio * 80)))
-  }, [liveHardwareMode, liveReading, baseScenario.gasTankLevelPct])
+    return liveReading.gasPressure === 'LOW' ? 25 : 65
+  }, [
+    hypotheticalTankOverride,
+    liveHardwareMode,
+    liveReading,
+    baseScenario.gasTankLevelPct,
+  ])
 
   const evaluation = useMemo(() => {
     if (liveHardwareMode && liveReading) {
@@ -378,6 +386,54 @@ export function DashboardSection({
     ])
   }
 
+  const getCandidateAudioPaths = (): string[] => {
+    const primary = evaluation.audioAssetPath || baseScenario.audioAssetPath
+    const stateFallbacks: Record<TechnicianState, string[]> = {
+      Healthy: ['/audio/kn-healthy.mp3', '/audio/normal.mp3'],
+      'Recovery Verified': [
+        '/audio/kn-recovery-verified.mp3',
+        '/audio/kn-healthy.mp3',
+        '/audio/normal.mp3',
+      ],
+      Watch: ['/audio/kn-watch.mp3', '/audio/cold.mp3'],
+      Investigate: ['/audio/kn-investigate.mp3', '/audio/cold.mp3'],
+      Recovery: ['/audio/kn-recovery.mp3', '/audio/action_needed.mp3'],
+    }
+    const candidates = [
+      primary,
+      ...(stateFallbacks[evaluation.technicianState] ?? []),
+      '/audio/kn-healthy.mp3',
+    ].filter(Boolean)
+    return Array.from(new Set(candidates))
+  }
+
+  const speakKannadaFallback = (): boolean => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      return false
+    }
+    try {
+      window.speechSynthesis.cancel()
+      const voices = window.speechSynthesis.getVoices()
+      const kannadaVoice = voices.find((v) =>
+        v.lang.toLowerCase().startsWith('kn'),
+      )
+      const textKn = `${evaluation.actionKn} ${evaluation.whyKn}`.trim()
+      const utterance = new SpeechSynthesisUtterance(textKn)
+      if (kannadaVoice) {
+        utterance.voice = kannadaVoice
+      }
+      utterance.lang = kannadaVoice?.lang || 'kn-IN'
+      utterance.rate = 0.85
+      utterance.onend = () => setAudioState('idle')
+      utterance.onerror = () => setAudioState('unavailable')
+      setAudioState('playing')
+      window.speechSynthesis.speak(utterance)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   const handleListenKannada = async () => {
     if (audioState === 'playing') {
       stopAudio()
@@ -386,70 +442,51 @@ export function DashboardSection({
     }
     stopAudio()
 
-    const audioPath = evaluation.audioAssetPath || baseScenario.audioAssetPath
-    try {
-      const res = await fetch(audioPath, { method: 'HEAD' })
-      const contentType = res.headers.get('content-type') ?? ''
-      if (res.ok && contentType.startsWith('audio/')) {
+    const candidates = getCandidateAudioPaths()
+    for (const audioPath of candidates) {
+      try {
+        const res = await fetch(audioPath, { method: 'HEAD' })
+        const contentType = res.headers.get('content-type') ?? ''
+        if (!res.ok || !contentType.startsWith('audio/')) {
+          continue
+        }
+
         const audio = new Audio(audioPath)
-        audio.playbackRate = 0.85
+        audio.pause()
+        audio.currentTime = 0
+        audio.playbackRate = 0.9
         audioRef.current = audio
-        audioRef.current = audio
-        audio.onended = () => {
-          audioRef.current = null
-          setAudioState('idle')
-        }
-        audio.onerror = () => {
-          audioRef.current = null
-          setAudioState('unavailable')
-        }
-        await audio.play()
-        setAudioState('playing')
-        return
-      }
-    } catch {
-      // Fall through to Kannada speech synthesis check if available
-    }
 
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      const voices = window.speechSynthesis.getVoices()
-      const kannadaVoice = voices.find((v) =>
-        v.lang.toLowerCase().startsWith('kn'),
-      )
-      if (kannadaVoice) {
-        const utterance = new SpeechSynthesisUtterance(
-          `${evaluation.actionKn} ${evaluation.whyKn}`,
-        )
-        utterance.voice = kannadaVoice
-        utterance.lang = kannadaVoice.lang
-        utterance.rate = 0.8
-        utterance.onend = () => setAudioState('idle')
-        utterance.onerror = () => setAudioState('unavailable')
-        setAudioState('playing')
-        window.speechSynthesis.speak(utterance)
-        return
-      }
-      if (language === 'en') {
-        const englishVoice = voices.find((v) =>
-          v.lang.toLowerCase().startsWith('en'),
-        )
-        const utterance = new SpeechSynthesisUtterance(
-          `${evaluation.actionEn} ${evaluation.whyEn}`,
-        )
-        if (englishVoice) {
-          utterance.voice = englishVoice
-          utterance.lang = englishVoice.lang
+        const started = await new Promise<boolean>((resolve) => {
+          audio.onended = () => {
+            audioRef.current = null
+            setAudioState('idle')
+          }
+          audio.onerror = () => {
+            audioRef.current = null
+            resolve(false)
+          }
+          audio
+            .play()
+            .then(() => resolve(true))
+            .catch(() => {
+              audioRef.current = null
+              resolve(false)
+            })
+        })
+
+        if (started) {
+          setAudioState('playing')
+          return
         }
-        utterance.rate = 0.8
-        utterance.onend = () => setAudioState('idle')
-        utterance.onerror = () => setAudioState('unavailable')
-        setAudioState('playing')
-        window.speechSynthesis.speak(utterance)
-        return
+      } catch {
+        // Try next candidate MP3 or fall back to Web Speech API
       }
     }
 
-    setAudioState('unavailable')
+    if (!speakKannadaFallback()) {
+      setAudioState('unavailable')
+    }
   }
 
   const handlePhSubmit = (e: FormEvent) => {
@@ -549,9 +586,7 @@ export function DashboardSection({
 
   const isPressureLow = evaluation.gasAvailability === 'LOW'
   const isStoveActive = evaluation.gasAvailability === 'STOVE_USE'
-  const pressureValue = isPressureLow
-    ? t.currentReadings.pressureLow
-    : t.currentReadings.pressureOk
+  const pressureValue = `${activePressure.currentKpa.toFixed(2)} kPa`
   const pressureBadge = isPressureLow
     ? {
         label: t.currentReadings.pressureLow,
@@ -622,32 +657,13 @@ export function DashboardSection({
           {t.subtext}
         </p>
 
-        {/* Segmented Control Bar: 5 Scenario Buttons + Live Hardware Toggle */}
+        {/* Segmented Control Bar: Live Hardware Primary + Collapsible Demo Presets when Offline */}
         <div className="mt-5 flex flex-wrap items-center gap-3">
           <div
             className="inline-flex flex-wrap items-center gap-1 rounded-full bg-stone-200/70 p-1.5"
             role="group"
             aria-label="Demo scenarios"
           >
-            {SCENARIO_ORDER.map((id) => {
-              const sc = DEMO_SCENARIOS[id]
-              const active = !liveHardwareMode && scenarioId === id
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => applyScenario(id)}
-                  aria-pressed={active}
-                  className={`min-h-[36px] rounded-full px-4 text-xs font-medium transition-all duration-200 sm:text-[13px] ${
-                    active
-                      ? 'bg-white text-[#18201B] shadow-sm'
-                      : 'text-[#5C665E] hover:bg-white/50 hover:text-[#18201B]'
-                  }`}
-                >
-                  {language === 'en' ? sc.nameEn : sc.nameKn}
-                </button>
-              )
-            })}
             <button
               type="button"
               onClick={toggleLiveHardware}
@@ -670,6 +686,44 @@ export function DashboardSection({
               </span>
               {language === 'en' ? 'Live Hardware' : 'ಲೈವ್ ಹಾರ್ಡ್‌ವೇರ್'}
             </button>
+
+            {liveReading?.source !== 'hardware' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setDemoPresetsOpen((prev) => !prev)}
+                  aria-expanded={demoPresetsOpen}
+                  className={`min-h-[36px] rounded-full px-3.5 text-xs font-medium transition-all duration-200 sm:text-[13px] ${
+                    demoPresetsOpen || !liveHardwareMode
+                      ? 'text-[#18201B] hover:bg-white/50'
+                      : 'text-[#5C665E] hover:bg-white/50 hover:text-[#18201B]'
+                  }`}
+                >
+                  {language === 'en' ? 'Demo Presets' : 'ಡೆಮೊ ಸನ್ನಿವೇಶಗಳು'}
+                </button>
+
+                {(demoPresetsOpen || !liveHardwareMode) &&
+                  SCENARIO_ORDER.map((id) => {
+                    const sc = DEMO_SCENARIOS[id]
+                    const active = !liveHardwareMode && scenarioId === id
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => applyScenario(id)}
+                        aria-pressed={active}
+                        className={`min-h-[36px] rounded-full px-4 text-xs font-medium transition-all duration-200 sm:text-[13px] ${
+                          active
+                            ? 'bg-white text-[#18201B] shadow-sm'
+                            : 'text-[#5C665E] hover:bg-white/50 hover:text-[#18201B]'
+                        }`}
+                      >
+                        {language === 'en' ? sc.nameEn : sc.nameKn}
+                      </button>
+                    )
+                  })}
+              </>
+            )}
           </div>
 
           {liveHardwareMode && (
@@ -775,6 +829,35 @@ export function DashboardSection({
               ))}
             </tbody>
           </table>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-200/70 bg-stone-50/50 px-5 py-2.5 text-xs text-[#5C665E]">
+            <label className="flex flex-1 items-center gap-3">
+              <span className="shrink-0 text-[11px] font-medium">
+                {language === 'en'
+                  ? 'Hypothetical tank level:'
+                  : 'ಅಂದಾಜು ಟ್ಯಾಂಕ್ ಮಟ್ಟ:'}
+              </span>
+              <input
+                type="range"
+                min={5}
+                max={95}
+                value={clampedGasPct}
+                onChange={(e) =>
+                  setHypotheticalTankOverride(Number(e.target.value))
+                }
+                aria-label="Hypothetical gas tank level"
+                className="h-1.5 w-28 cursor-pointer accent-[#227858] sm:w-40"
+              />
+            </label>
+            {hypotheticalTankOverride !== null && (
+              <button
+                type="button"
+                onClick={() => setHypotheticalTankOverride(null)}
+                className="text-[11px] font-medium text-[#227858] hover:underline"
+              >
+                {language === 'en' ? 'Auto' : 'ಸ್ವಯಂ'}
+              </button>
+            )}
+          </div>
         </div>
 
         {/* 3-Card Diagnostic Row: Farmer box | Why? (technician view) | Event timeline */}
