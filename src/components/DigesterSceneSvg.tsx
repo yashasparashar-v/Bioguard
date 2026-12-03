@@ -11,6 +11,7 @@ interface DigesterSceneSvgProps {
   evaluation: RuleEngineEvaluation
   probes: TemperatureProbe[]
   flameStatus: FlameStatus
+  gasTankLevelPct?: number
 }
 
 export function DigesterSceneSvg({
@@ -18,6 +19,7 @@ export function DigesterSceneSvg({
   evaluation,
   probes,
   flameStatus,
+  gasTankLevelPct = 78,
 }: DigesterSceneSvgProps) {
   const t = TRANSLATIONS[language].demo
   const slurryProbe = probes.find((p) => p.id === 'slurry_core') ?? probes[0]
@@ -48,7 +50,25 @@ export function DigesterSceneSvg({
   const pressureLabel =
     evaluation.gasAvailability === 'LOW'
       ? t.sceneLabels.pressureLow
-      : t.sceneLabels.pressureStable
+      : evaluation.gasAvailability === 'STOVE_USE'
+        ? t.sceneLabels.pressureStoveUse
+        : t.sceneLabels.pressureStable
+
+  const isKn = language === 'kn'
+
+  const clampedGasPct = Math.max(0, Math.min(100, Math.round(gasTankLevelPct)))
+  const burnerMinutes = Math.round(clampedGasPct * 0.9)
+  const tankFillColor =
+    clampedGasPct < 20
+      ? '#C94A4A'
+      : clampedGasPct < 40 || clampedGasPct > 90
+        ? '#D9822B'
+        : '#2E7D5B'
+  const tankTrackHeight = 52
+  const tankFillHeight = Number(
+    ((clampedGasPct / 100) * tankTrackHeight).toFixed(1),
+  )
+  const tankFillY = Number((114 + (tankTrackHeight - tankFillHeight)).toFixed(1))
 
   const legendItems = [
     { color: '#1F6E58', label: t.legend.natural },
@@ -175,6 +195,97 @@ export function DigesterSceneSvg({
             strokeLinejoin="round"
           />
 
+          {/* Inline Gas Storage Tank along gas pipe */}
+          <g>
+            <line
+              x1="482"
+              y1="172"
+              x2="482"
+              y2="196"
+              stroke="#EB988A"
+              strokeWidth="7"
+            />
+            <rect
+              x="462"
+              y="108"
+              width="40"
+              height="64"
+              rx="10"
+              fill="#24343D"
+              stroke="#1A252C"
+              strokeWidth="2"
+            />
+            <rect
+              x="467"
+              y="114"
+              width="30"
+              height="52"
+              rx="6"
+              fill="#1B272E"
+            />
+            {tankFillHeight > 0 && (
+              <rect
+                x="467"
+                y={tankFillY}
+                width="30"
+                height={tankFillHeight}
+                rx="6"
+                fill={tankFillColor}
+                className="transition-all duration-500"
+              />
+            )}
+            <line
+              x1="471"
+              y1="127"
+              x2="493"
+              y2="127"
+              stroke="#FFFFFF"
+              strokeOpacity="0.24"
+              strokeWidth="1"
+            />
+            <line
+              x1="471"
+              y1="140"
+              x2="493"
+              y2="140"
+              stroke="#FFFFFF"
+              strokeOpacity="0.24"
+              strokeWidth="1"
+            />
+            <line
+              x1="471"
+              y1="153"
+              x2="493"
+              y2="153"
+              stroke="#FFFFFF"
+              strokeOpacity="0.24"
+              strokeWidth="1"
+            />
+          </g>
+
+          {/* Gas tank level pill */}
+          <g transform={isKn ? 'translate(376, 68)' : 'translate(388, 68)'}>
+            <rect
+              width={isKn ? 208 : 188}
+              height="28"
+              rx="12"
+              fill="#F5F7F4"
+              stroke="#D8DFD6"
+            />
+            <circle cx="15" cy="14" r="5" fill={tankFillColor} />
+            <text
+              x="27"
+              y="18.5"
+              fontSize="12.5"
+              fontWeight="600"
+              fill="#18201B"
+            >
+              {isKn
+                ? `ಗ್ಯಾಸ್ ಟ್ಯಾಂಕ್: ${clampedGasPct}% (~${burnerMinutes}m)`
+                : `Gas tank: ${clampedGasPct}% (~${burnerMinutes}m)`}
+            </text>
+          </g>
+
           {/* Dome Cap */}
           <path
             d="M320 212 Q376 186 432 212 Z"
@@ -300,7 +411,7 @@ export function DigesterSceneSvg({
           {/* Cold weather */}
           <g transform="translate(52, 22)">
             <rect
-              width="146"
+              width={isKn ? 156 : 146}
               height="30"
               rx="15"
               fill="#F5F7F4"
@@ -321,7 +432,7 @@ export function DigesterSceneSvg({
           {/* Solar-warmed water */}
           <g transform="translate(52, 60)">
             <rect
-              width="190"
+              width={isKn ? 196 : 190}
               height="30"
               rx="15"
               fill="#F5F7F4"
@@ -342,7 +453,7 @@ export function DigesterSceneSvg({
           {/* Feeding */}
           <g transform="translate(242, 132)">
             <rect
-              width="104"
+              width={isKn ? 142 : 104}
               height="30"
               rx="15"
               fill="#F5F7F4"
@@ -393,7 +504,7 @@ export function DigesterSceneSvg({
           {/* Stove flame pill */}
           <g transform="translate(598, 28)">
             <rect
-              width="138"
+              width={isKn ? 146 : 138}
               height="30"
               rx="15"
               fill="#F5F7F4"
@@ -412,9 +523,9 @@ export function DigesterSceneSvg({
           </g>
 
           {/* LPG and firewood */}
-          <g transform="translate(658, 184)">
+          <g transform={isKn ? 'translate(636, 184)' : 'translate(658, 184)'}>
             <rect
-              width="162"
+              width={isKn ? 204 : 162}
               height="30"
               rx="15"
               fill="#F5F7F4"
@@ -435,7 +546,7 @@ export function DigesterSceneSvg({
           {/* BIOGUARD node */}
           <g transform="translate(558, 344)">
             <rect
-              width="158"
+              width={isKn ? 176 : 158}
               height="30"
               rx="15"
               fill="#F5F7F4"
@@ -454,9 +565,9 @@ export function DigesterSceneSvg({
           </g>
 
           {/* Abandoned plants */}
-          <g transform="translate(662, 386)">
+          <g transform={isKn ? 'translate(632, 386)' : 'translate(662, 386)'}>
             <rect
-              width="178"
+              width={isKn ? 212 : 178}
               height="30"
               rx="15"
               fill="#F5F7F4"

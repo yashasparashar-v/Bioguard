@@ -34,6 +34,7 @@ export interface Translations {
       pressure: string
       pressureStable: string
       pressureLow: string
+      pressureStoveUse: string
       bioguardNode: string
       stoveFlame: string
       lpgFirewood: string
@@ -83,9 +84,16 @@ export interface Translations {
     phSaved: string
     chartTitle: string
     chartBadge: string
+    chartSlurryLabel: string
+    chartOutsideLabel: string
     exportCsv: string
     thresholdsTitle: string
     thresholdsNote: string
+    tempDropLabel: string
+    lowTempLabel: string
+    pressureDropLabel: string
+    phMinLabel: string
+    phMaxLabel: string
   }
   evidence: {
     heading: string
@@ -158,6 +166,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
         pressure: 'Pressure',
         pressureStable: 'Pressure OK',
         pressureLow: 'Pressure ↓',
+        pressureStoveUse: 'Stove active',
         bioguardNode: 'BIOGUARD node',
         stoveFlame: 'Stove flame',
         lpgFirewood: 'LPG and firewood',
@@ -177,7 +186,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
         checkTitle: 'Check',
         checkDesc: 'Feed less, use warm water.',
         actionTitle: 'Action',
-        actionDesc: 'Stop feeding, call the dealer.',
+        actionDesc: 'Stop feeding, use LPG/firewood, call technician.',
       },
       threeButtonsCaption:
         'Three buttons: FED, FLAME WEAK, STOVE. No app, no login, no internet.',
@@ -208,10 +217,17 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       phSaved: 'pH recorded and state re-evaluated.',
       chartTitle: '24-hour temperature curve (illustrative demo data)',
       chartBadge: 'ILLUSTRATIVE DATA',
+      chartSlurryLabel: 'Slurry °C',
+      chartOutsideLabel: 'Outside °C',
       exportCsv: 'Export CSV',
       thresholdsTitle: 'Configurable starting thresholds',
       thresholdsNote:
         'Configured thresholds are starting values, to be calibrated per plant.',
+      tempDropLabel: 'Temp drop (°C)',
+      lowTempLabel: 'Low temp (°C)',
+      pressureDropLabel: 'Pressure drop (kPa)',
+      phMinLabel: 'pH min',
+      phMaxLabel: 'pH max',
     },
     evidence: {
       heading: 'Evidence',
@@ -313,6 +329,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
         pressure: 'ಒತ್ತಡ',
         pressureStable: 'ಒತ್ತಡ ಸ್ಥಿರ',
         pressureLow: 'ಒತ್ತಡ ↓',
+        pressureStoveUse: 'ಒಲೆ ಬಳಕೆ',
         bioguardNode: 'BIOGUARD ಸಾಧನ',
         stoveFlame: 'ಒಲೆಯ ಜ್ವಾಲೆ',
         lpgFirewood: 'ಎಲ್‌ಪಿಜಿ ಮತ್ತು ಸೌದೆ',
@@ -332,7 +349,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
         checkTitle: 'ಪರಿಶೀಲಿಸಿ',
         checkDesc: 'ಕಡಿಮೆ ಆಹಾರ ನೀಡಿ, ಬೆಚ್ಚಗಿನ ನೀರು ಬಳಸಿ.',
         actionTitle: 'ಕ್ರಮ',
-        actionDesc: 'ಆಹಾರ ನಿಲ್ಲಿಸಿ, ಡೀಲರ್‌ಗೆ ಕರೆ ಮಾಡಿ.',
+        actionDesc: 'ಆಹಾರ ನಿಲ್ಲಿಸಿ, ಎಲ್‌ಪಿಜಿ/ಸೌದೆ ಬಳಸಿ, ತಂತ್ರಜ್ಞರನ್ನು ಕರೆಸಿ.',
       },
       threeButtonsCaption:
         'ಮೂರು ಬಟನ್‌ಗಳು: FED, FLAME WEAK, STOVE. ಆ್ಯಪ್ ಇಲ್ಲ, ಲಾಗಿನ್ ಇಲ್ಲ, ಇಂಟರ್ನೆಟ್ ಇಲ್ಲ.',
@@ -363,9 +380,16 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       phSaved: 'pH ದಾಖಲಾಗಿದೆ ಮತ್ತು ಸ್ಥಿತಿ ಮರುಮೌಲ್ಯಮಾಪನಗೊಂಡಿದೆ.',
       chartTitle: '24-ಗಂಟೆಯ ಉಷ್ಣಾಂಶ ರೇಖೆ (ಮಾದರಿ ಡೆಮೊ ದತ್ತಾಂಶ)',
       chartBadge: 'ಮಾದರಿ ದತ್ತಾಂಶ',
+      chartSlurryLabel: 'ಸ್ಲರಿ °C',
+      chartOutsideLabel: 'ಹೊರಗಿನ °C',
       exportCsv: 'CSV ಡೌನ್‌ಲೋಡ್',
       thresholdsTitle: 'ಹೊಂದಿಸಬಹುದಾದ ಆರಂಭಿಕ ಮಿತಿಗಳು',
       thresholdsNote: 'ನಿಗದಿತ ಮಿತಿಗಳು ಆರಂಭಿಕ ಮೌಲ್ಯಗಳು, ಪ್ರತಿ ಘಟಕಕ್ಕೆ ಕ್ಯಾಲಿಬ್ರೇಟ್ ಮಾಡಬೇಕು.',
+      tempDropLabel: 'ಉಷ್ಣಾಂಶ ಇಳಿಕೆ (°C)',
+      lowTempLabel: 'ಕಡಿಮೆ ಉಷ್ಣಾಂಶ (°C)',
+      pressureDropLabel: 'ಒತ್ತಡ ಇಳಿಕೆ (kPa)',
+      phMinLabel: 'ಕನಿಷ್ಠ pH',
+      phMaxLabel: 'ಗರಿಷ್ಠ pH',
     },
     evidence: {
       heading: 'ಪುರಾವೆ',

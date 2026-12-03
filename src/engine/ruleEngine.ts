@@ -2,6 +2,7 @@ import type {
   FarmerStatus,
   FiredSignal,
   FlameStatus,
+  LiveHardwareReading,
   PhCheck,
   PressureReading,
   RuleEngineEvaluation,
@@ -10,6 +11,21 @@ import type {
   TechnicianState,
   TemperatureProbe,
 } from '../types/bioguard'
+
+export function audioAssetPathForState(state: TechnicianState): string {
+  switch (state) {
+    case 'Healthy':
+      return '/audio/kn-healthy.mp3'
+    case 'Watch':
+      return '/audio/kn-watch.mp3'
+    case 'Investigate':
+      return '/audio/kn-investigate.mp3'
+    case 'Recovery':
+      return '/audio/kn-recovery.mp3'
+    case 'Recovery Verified':
+      return '/audio/kn-recovery-verified.mp3'
+  }
+}
 
 export const DEFAULT_THRESHOLDS: RuleThresholds = {
   tempDropThresholdC: 1.0,
@@ -25,6 +41,7 @@ export const DEFAULT_THRESHOLDS: RuleThresholds = {
 export interface EngineInput {
   probes: TemperatureProbe[]
   pressure: PressureReading
+  gasTankLevelPct?: number
   phCheck: PhCheck
   flameStatus: FlameStatus
   flameWeakHoursAgo: number | null
@@ -55,6 +72,7 @@ export function evaluateDigesterState(input: EngineInput): RuleEngineEvaluation 
   const {
     probes,
     pressure,
+    gasTankLevelPct,
     phCheck,
     flameStatus,
     flameWeakHoursAgo,
@@ -81,7 +99,7 @@ export function evaluateDigesterState(input: EngineInput): RuleEngineEvaluation 
 
   const pressureSuppressed = Boolean(
     stoveSession.active &&
-      (stoveSession.expiresAt === null || nowMs < stoveSession.expiresAt),
+    (stoveSession.expiresAt === null || nowMs < stoveSession.expiresAt),
   )
 
   const firedSignals: FiredSignal[] = []
@@ -160,10 +178,13 @@ export function evaluateDigesterState(input: EngineInput): RuleEngineEvaluation 
   }
 
   // Evaluate Technician State according to rule hierarchy
-  let technicianState: TechnicianState = 'Healthy'
+  // Red light ('Recovery' -> Technician Required) triggers ONLY on unrecoverable stall
+  const isUnrecoverableStall =
+    slurryProbe.valueC < 21 &&
+    (isPressureFalling || isPhOutOfBand) &&
+    (gasTankLevelPct === undefined || gasTankLevelPct < 15)
 
-  const effectiveWindows =
-    firedSignals.length >= 2 ? Math.max(consecutiveStressWindows, 1) : 0
+  let technicianState: TechnicianState = 'Healthy'
 
   if (firedSignals.length === 0) {
     if (hadPriorRecovery && postRecoveryHealthyWindows >= 2) {
@@ -171,24 +192,20 @@ export function evaluateDigesterState(input: EngineInput): RuleEngineEvaluation 
     } else {
       technicianState = 'Healthy'
     }
-  } else if (firedSignals.length >= 2 && consecutiveStressWindows >= 2) {
+  } else if (
+    firedSignals.length >= 2 &&
+    consecutiveStressWindows >= 2 &&
+    isUnrecoverableStall
+  ) {
     technicianState = 'Recovery'
   } else if (
     (isPressureFalling && !isTempFalling && !isLowTemp) ||
-    isPhOutOfBand
+    isPhOutOfBand ||
+    (isPressureFalling && firedSignals.length >= 2)
   ) {
     technicianState = 'Investigate'
   } else if (isTempFalling || isPressureFalling || isLowTemp || isFlameWeak) {
     technicianState = 'Watch'
-  }
-
-  // If multiple signals just appeared in current interaction (e.g. user logged Weak Flame on top of Watch)
-  if (
-    technicianState !== 'Recovery' &&
-    firedSignals.length >= 2 &&
-    effectiveWindows >= 2
-  ) {
-    technicianState = 'Recovery'
   }
 
   const farmerStatus = mapTechnicianToFarmerStatus(technicianState)
@@ -222,7 +239,241 @@ export function evaluateDigesterState(input: EngineInput): RuleEngineEvaluation 
     firedSignals,
     pressureSuppressed,
     gasAvailability,
+    audioAssetPath: audioAssetPathForState(technicianState),
     ...guidance,
+  }
+}
+
+export interface LiveHardwareEngineInput {
+  reading: LiveHardwareReading
+  previousState: TechnicianState | null
+  stoveSession: StoveSession
+  phCheck?: PhCheck
+  thresholds?: RuleThresholds
+  nowMs?: number
+}
+
+export function evaluateLiveHardwareReading(
+  input: LiveHardwareEngineInput,
+): RuleEngineEvaluation {
+  const {
+    reading,
+    previousState,
+    stoveSession,
+    phCheck,
+    thresholds = DEFAULT_THRESHOLDS,
+    nowMs = Date.now(),
+  } = input
+
+  const { slurryTempC, previousSlurryTempC, tempTrend, gasPressure } = reading
+  const tempDropAmount = Number((previousSlurryTempC - slurryTempC).toFixed(1))
+  const isRapidTempDrop = tempDropAmount >= thresholds.tempDropThresholdC
+
+  const pressureSuppressed = Boolean(
+    stoveSession.active &&
+    (stoveSession.expiresAt === null || nowMs < stoveSession.expiresAt),
+  )
+  const effectivePressure = pressureSuppressed ? 'OK' : gasPressure
+
+  const effectiveGasTankPct =
+    reading.gasTankLevelPct !== undefined
+      ? reading.gasTankLevelPct
+      : Math.max(
+        0,
+        Math.min(
+          100,
+          Math.round(
+            ((reading.pressureKpa - 0.85) /
+              Math.max(0.2, reading.taredBaselineKpa - 0.85)) *
+            80,
+          ),
+        ),
+      )
+
+  const isUnrecoverableStall =
+    slurryTempC < 21 && effectivePressure === 'LOW' && effectiveGasTankPct < 15
+
+  const firedSignals: FiredSignal[] = []
+
+  if (isUnrecoverableStall) {
+    firedSignals.push({
+      code: 'low_temp',
+      labelEn: `Critical digester stall (${slurryTempC.toFixed(1)}°C, tank ${effectiveGasTankPct}%)`,
+      labelKn: `ತೀವ್ರ ಸ್ಥಗಿತಗೊಂಡ ಸ್ಥಿತಿ (${slurryTempC.toFixed(1)}°C, ಟ್ಯಾಂಕ್ ${effectiveGasTankPct}%)`,
+      detailEn: `Slurry temperature dropped to ${slurryTempC.toFixed(1)}°C (< 21.0°C) with gas tank at ${effectiveGasTankPct}% (< 15%).`,
+      detailKn: `ಸ್ಲರಿ ಉಷ್ಣಾಂಶ ${slurryTempC.toFixed(1)}°C (< 21.0°C) ಹಾಗೂ ಗ್ಯಾಸ್ ಟ್ಯಾಂಕ್ ${effectiveGasTankPct}% (< 15%) ಕ್ಕೆ ಇಳಿದಿದೆ.`,
+      severity: 'critical',
+    })
+  } else if (slurryTempC < thresholds.lowTempThresholdC || isRapidTempDrop) {
+    firedSignals.push({
+      code: 'temp_falling',
+      labelEn:
+        slurryTempC < thresholds.lowTempThresholdC
+          ? `Cool slurry temperature (${slurryTempC.toFixed(1)}°C)`
+          : `Temperature falling (-${tempDropAmount.toFixed(1)}°C)`,
+      labelKn:
+        slurryTempC < thresholds.lowTempThresholdC
+          ? `ತಂಪಾದ ಸ್ಲರಿ ಉಷ್ಣಾಂಶ (${slurryTempC.toFixed(1)}°C)`
+          : `ಉಷ್ಣಾಂಶ ಇಳಿಕೆಯಾಗುತ್ತಿದೆ (-${tempDropAmount.toFixed(1)}°C)`,
+      detailEn: `Slurry temperature is ${slurryTempC.toFixed(1)}°C (trend: ${tempTrend}).`,
+      detailKn: `ಸ್ಲರಿ ಉಷ್ಣಾಂಶ ${slurryTempC.toFixed(1)}°C ಇದೆ.`,
+      severity: 'warning',
+    })
+  }
+
+  if (effectivePressure === 'LOW') {
+    firedSignals.push({
+      code: 'pressure_falling',
+      labelEn: `Gas pressure LOW (${reading.pressureKpa.toFixed(2)} kPa)`,
+      labelKn: `ಗ್ಯಾಸ್ ಒತ್ತಡ ಕಡಿಮೆ (${reading.pressureKpa.toFixed(2)} kPa)`,
+      detailEn: `Gas pressure is LOW relative to tared baseline (${reading.taredBaselineKpa.toFixed(2)} kPa).`,
+      detailKn: `ಗ್ಯಾಸ್ ಒತ್ತಡ ಮೂಲ ಮಟ್ಟಕ್ಕಿಂತ ಕಡಿಮೆಯಾಗಿದೆ.`,
+      severity: slurryTempC < 22 ? 'critical' : 'warning',
+    })
+  }
+
+  const isPhOutOfBand =
+    phCheck !== undefined &&
+    (phCheck.value < thresholds.phMin || phCheck.value > thresholds.phMax)
+  if (isPhOutOfBand && phCheck) {
+    firedSignals.push({
+      code: 'ph_out_of_band',
+      labelEn: `pH outside configured band (${phCheck.value.toFixed(1)})`,
+      labelKn: `pH ನಿಗದಿತ ಮಿತಿಯ ಹೊರಗಿದೆ (${phCheck.value.toFixed(1)})`,
+      detailEn: `Technician pH reading ${phCheck.value.toFixed(1)} is outside ${thresholds.phMin.toFixed(1)}–${thresholds.phMax.toFixed(1)}.`,
+      detailKn: `ತಂತ್ರಜ್ಞರ pH ಅಳತೆ ${phCheck.value.toFixed(1)} ಮಿತಿಯ ಹೊರಗಿದೆ.`,
+      severity: 'critical',
+    })
+  }
+
+  const wasWarningOrCritical =
+    previousState === 'Watch' ||
+    previousState === 'Investigate' ||
+    previousState === 'Recovery'
+
+  let technicianState: TechnicianState = 'Healthy'
+  if (wasWarningOrCritical && tempTrend === 'up' && effectivePressure === 'OK') {
+    technicianState = 'Recovery Verified'
+  } else if (isUnrecoverableStall) {
+    technicianState = 'Recovery'
+  } else if (effectivePressure === 'LOW') {
+    technicianState = 'Investigate'
+  } else if (slurryTempC < thresholds.lowTempThresholdC || isRapidTempDrop) {
+    technicianState = 'Watch'
+  } else {
+    technicianState = 'Healthy'
+  }
+
+  const farmerStatus = mapTechnicianToFarmerStatus(technicianState)
+  const gasAvailability: 'GOOD' | 'LOW' | 'STOVE_USE' = pressureSuppressed
+    ? 'STOVE_USE'
+    : effectivePressure === 'LOW'
+      ? 'LOW'
+      : 'GOOD'
+
+  const guidance = buildLiveGuidance({
+    technicianState,
+    slurryTempC,
+    pressureSuppressed,
+    reading,
+  })
+
+  return {
+    technicianState,
+    farmerStatus,
+    firedSignals:
+      technicianState === 'Recovery Verified' ? [] : firedSignals,
+    pressureSuppressed,
+    gasAvailability,
+    audioAssetPath: audioAssetPathForState(technicianState),
+    ...guidance,
+  }
+}
+
+function buildLiveGuidance({
+  technicianState,
+  slurryTempC,
+  pressureSuppressed,
+  reading,
+}: {
+  technicianState: TechnicianState
+  slurryTempC: number
+  pressureSuppressed: boolean
+  reading: LiveHardwareReading
+}) {
+  if (technicianState === 'Recovery Verified') {
+    return {
+      statusHeadlineEn: 'Recovered',
+      statusHeadlineKn: 'ಚೇತರಿಸಿಕೊಂಡಿದೆ',
+      statusSubtextEn:
+        'Slurry temperature is rising and gas pressure has returned to OK.',
+      statusSubtextKn:
+        'ಸ್ಲರಿ ಉಷ್ಣಾಂಶ ಏರುತ್ತಿದ್ದು ಗ್ಯಾಸ್ ಒತ್ತಡ ಸಾಮಾನ್ಯಕ್ಕೆ ಮರಳಿದೆ.',
+      actionEn: 'Feed as usual. Recovery verified.',
+      actionKn: 'ಸಾಮಾನ್ಯದಂತೆ ಆಹಾರ ನೀಡಿ. ಚೇತರಿಕೆ ದೃಢೀಕರಿಸಲಾಗಿದೆ.',
+      whyEn: `Temperature trend turned positive (↑ ${slurryTempC.toFixed(1)}°C) with pressure OK.`,
+      whyKn: `ಉಷ್ಣಾಂಶ ಏರಿಕೆಯಾಗುತ್ತಿದ್ದು (↑ ${slurryTempC.toFixed(1)}°C) ಒತ್ತಡ ಸಾಮಾನ್ಯವಾಗಿದೆ.`,
+    }
+  }
+
+  if (technicianState === 'Recovery') {
+    return {
+      statusHeadlineEn: 'Action',
+      statusHeadlineKn: 'ಕ್ರಮ ಕೈಗೊಳ್ಳಿ',
+      statusSubtextEn:
+        'Unrecoverable digester stall detected. Contact your biogas technician.',
+      statusSubtextKn:
+        'ಘಟಕವು ಸ್ಥಗಿತಗೊಂಡಿದ್ದು ಸ್ವಯಂ ಚೇತರಿಕೆ ಸಾಧ್ಯವಿಲ್ಲ. ತಕ್ಷಣ ತಂತ್ರಜ್ಞರನ್ನು ಕರೆಸಿ.',
+      actionEn:
+        'Stop feeding, use backup LPG or firewood, and call the biogas technician.',
+      actionKn:
+        'ಗಂಭೀರ ಸಮಸ್ಯೆ ಇದೆ. ಆಹಾರ ಹಾಕುವುದನ್ನು ನಿಲ್ಲಿಸಿ, ಪರ್ಯಾಯ ಎಲ್‌ಪಿಜಿ ಅಥವಾ ಸೌದೆ ಬಳಸಿ, ತಕ್ಷಣ ತಂತ್ರಜ್ಞರನ್ನು ಕರೆಸಿ.',
+      whyEn: `Live slurry temperature is ${slurryTempC.toFixed(1)}°C (< 21°C) with LOW gas pressure (${reading.pressureKpa.toFixed(2)} kPa) and depleted storage.`,
+      whyKn: `ಲೈವ್ ಸ್ಲರಿ ಉಷ್ಣಾಂಶ ${slurryTempC.toFixed(1)}°C (< 21°C) ಇದ್ದು ಗ್ಯಾಸ್ ಒತ್ತಡ ಹಾಗೂ ಸಂಗ್ರಹ ತೀವ್ರ ಕಡಿಮೆ ಇದೆ.`,
+    }
+  }
+
+  if (technicianState === 'Investigate') {
+    return {
+      statusHeadlineEn: 'Check',
+      statusHeadlineKn: 'ಪರಿಶೀಲಿಸಿ',
+      statusSubtextEn: 'Gas pressure dropped while slurry temperature stayed normal.',
+      statusSubtextKn: 'ಉಷ್ಣಾಂಶ ಸಾಮಾನ್ಯವಾಗಿದ್ದರೂ ಗ್ಯಾಸ್ ಒತ್ತಡ ಕಡಿಮೆಯಾಗಿದೆ.',
+      actionEn:
+        'Check gas line, water trap, and valve; reduce cold water dilution.',
+      actionKn:
+        'ಗ್ಯಾಸ್ ಪೈಪ್, ವಾಟರ್ ಟ್ರ್ಯಾಪ್ ಮತ್ತು ವಾಲ್ವ್ ಪರಿಶೀಲಿಸಿ; ತಣ್ಣೀರು ಮಿಶ್ರಣ ಕಡಿಮೆ ಮಾಡಿ.',
+      whyEn: `Gas pressure is LOW (${reading.pressureKpa.toFixed(2)} kPa) while slurry temperature is ${slurryTempC.toFixed(1)}°C.`,
+      whyKn: `ಸ್ಲರಿ ಉಷ್ಣಾಂಶ ${slurryTempC.toFixed(1)}°C ಇದ್ದರೂ ಗ್ಯಾಸ್ ಒತ್ತಡ ಕಡಿಮೆ ಇದೆ.`,
+    }
+  }
+
+  if (technicianState === 'Watch') {
+    return {
+      statusHeadlineEn: 'Check',
+      statusHeadlineKn: 'ಪರಿಶೀಲಿಸಿ',
+      statusSubtextEn: 'Early thermal cooling detected while pressure is still OK.',
+      statusSubtextKn: 'ಒತ್ತಡ ಸ್ಥಿರವಾಗಿದ್ದರೂ ಉಷ್ಣಾಂಶ ಇಳಿಕೆ ಆರಂಭವಾಗಿದೆ.',
+      actionEn: 'Use solar-warmed mixing water and insulate the dome.',
+      actionKn: 'ಸೌರ-ಬೆಚ್ಚಗಿನ ನೀರು ಬಳಸಿ ಮತ್ತು ಡೋಮ್‌ಗೆ ಹೊದಿಕೆ ಹಾಕಿ.',
+      whyEn: `Slurry temperature is ${slurryTempC.toFixed(1)}°C (trend: ${reading.tempTrend}) with pressure OK.`,
+      whyKn: `ಸ್ಲರಿ ಉಷ್ಣಾಂಶ ${slurryTempC.toFixed(1)}°C ಇದ್ದು ಒತ್ತಡ ಸ್ಥಿರವಾಗಿದೆ.`,
+    }
+  }
+
+  return {
+    statusHeadlineEn: 'Normal',
+    statusHeadlineKn: 'ಸಾಮಾನ್ಯ',
+    statusSubtextEn: 'Live sensors are within the healthy operating range.',
+    statusSubtextKn: 'ಲೈವ್ ಸೆನ್ಸರ್‌ಗಳು ಆರೋಗ್ಯಕರ ಮಿತಿಯೊಳಗಿವೆ.',
+    actionEn: 'Feed as usual.',
+    actionKn: 'ಸಾಮಾನ್ಯದಂತೆ ಆಹಾರ ನೀಡಿ.',
+    whyEn: pressureSuppressed
+      ? `Slurry temperature is ${slurryTempC.toFixed(1)}°C. Pressure alarms are paused during your recorded stove session.`
+      : `Slurry temperature is ${slurryTempC.toFixed(1)}°C (≥ 28°C) with gas pressure OK.`,
+    whyKn: pressureSuppressed
+      ? `ಸ್ಲರಿ ಉಷ್ಣಾಂಶ ${slurryTempC.toFixed(1)}°C ಇದೆ. ಒಲೆ ಬಳಕೆಯ ಸಮಯದಲ್ಲಿ ಒತ್ತಡ ಎಚ್ಚರಿಕೆ ತಡೆಹಿಡಿಯಲಾಗಿದೆ.`
+      : `ಸ್ಲರಿ ಉಷ್ಣಾಂಶ ${slurryTempC.toFixed(1)}°C (≥ 28°C) ಇದ್ದು ಗ್ಯಾಸ್ ಒತ್ತಡ ಸ್ಥಿರವಾಗಿದೆ.`,
   }
 }
 
@@ -358,17 +609,46 @@ function buildGuidance(args: GuidanceArgs) {
   }
 
   // RECOVERY (RED - ACTION)
+  const recoveryReasonsEn: string[] = []
+  const recoveryReasonsKn: string[] = []
+  if (isTempFalling || isLowTemp) {
+    recoveryReasonsEn.push(`slurry temperature is ${slurryTempC.toFixed(1)}°C`)
+    recoveryReasonsKn.push(`ಸ್ಲರಿ ಉಷ್ಣಾಂಶ ${slurryTempC.toFixed(1)}°C ಇದೆ`)
+  }
+  if (isPressureFalling) {
+    recoveryReasonsEn.push('line pressure is declining')
+    recoveryReasonsKn.push('ಗ್ಯಾಸ್ ಒತ್ತಡ ಕಡಿಮೆಯಾಗುತ್ತಿದೆ')
+  }
+  if (isPhOutOfBand) {
+    recoveryReasonsEn.push(`pH is ${phValue.toFixed(1)}`)
+    recoveryReasonsKn.push(`pH ${phValue.toFixed(1)} ಆಗಿದೆ`)
+  }
+  if (isFlameWeak) {
+    recoveryReasonsEn.push('weak stove flame was recorded')
+    recoveryReasonsKn.push('ಒಲೆಯ ಜ್ವಾಲೆ ಕಡಿಮೆ ಎಂದು ದಾಖಲಾಗಿದೆ')
+  }
+  const summaryEn =
+    recoveryReasonsEn.length > 0
+      ? `${recoveryReasonsEn.join(', ')} across two monitoring windows.`
+      : 'Persistent stress signals across two monitoring windows.'
+  const summaryKn =
+    recoveryReasonsKn.length > 0
+      ? `${recoveryReasonsKn.join(', ')} ಮತ್ತು ಸತತ ಎರಡು ಅವಧಿಗಳಲ್ಲಿ ಒತ್ತಡ ಮುಂದುವರಿದಿದೆ.`
+      : 'ಸತತ ಎರಡು ಅವಧಿಗಳಲ್ಲಿ ಒತ್ತಡದ ಸಂಕೇತಗಳು ಮುಂದುವರಿದಿವೆ.'
+
   return {
     statusHeadlineEn: 'Action',
     statusHeadlineKn: 'ಕ್ರಮ ಕೈಗೊಳ್ಳಿ',
     statusSubtextEn:
-      'Persistent stress signals detected. Contact your biogas technician.',
+      'Unrecoverable digester stall detected. Contact your biogas technician.',
     statusSubtextKn:
-      'ನಿರಂತರ ಒತ್ತಡದ ಸಂಕೇತಗಳು ಕಂಡುಬಂದಿವೆ. ತಂತ್ರಜ್ಞರನ್ನು ಸಂಪರ್ಕಿಸಿ.',
-    actionEn: 'Stop feeding today and call the dealer.',
-    actionKn: 'ಇಂದು ಆಹಾರ ನೀಡುವುದನ್ನು ನಿಲ್ಲಿಸಿ ಮತ್ತು ಡೀಲರ್‌ಗೆ ಕರೆ ಮಾಡಿ.',
-    whyEn: `Slurry temperature has fallen to ${slurryTempC.toFixed(1)}°C with persistent stress signals across two monitoring windows.`,
-    whyKn: `ಸ್ಲರಿ ಉಷ್ಣಾಂಶ ${slurryTempC.toFixed(1)}°C ಗೆ ಇಳಿದಿದ್ದು, ಸತತ ಎರಡು ಅವಧಿಗಳಲ್ಲಿ ಒತ್ತಡ ಮುಂದುವರಿದಿದೆ.`,
+      'ಘಟಕವು ಸ್ಥಗಿತಗೊಂಡಿದ್ದು ಸ್ವಯಂ ಚೇತರಿಕೆ ಸಾಧ್ಯವಿಲ್ಲ. ತಕ್ಷಣ ತಂತ್ರಜ್ಞರನ್ನು ಕರೆಸಿ.',
+    actionEn:
+      'Stop feeding, use backup LPG or firewood, and call the biogas technician.',
+    actionKn:
+      'ಗಂಭೀರ ಸಮಸ್ಯೆ ಇದೆ. ಆಹಾರ ಹಾಕುವುದನ್ನು ನಿಲ್ಲಿಸಿ, ಪರ್ಯಾಯ ಎಲ್‌ಪಿಜಿ ಅಥವಾ ಸೌದೆ ಬಳಸಿ, ತಕ್ಷಣ ತಂತ್ರಜ್ಞರನ್ನು ಕರೆಸಿ.',
+    whyEn: summaryEn.charAt(0).toUpperCase() + summaryEn.slice(1),
+    whyKn: summaryKn,
   }
 }
 
@@ -484,16 +764,17 @@ export function runRuleEngineValidationSuite(): {
         },
       },
       {
-        name: 'Persistent Multi-Signal Stress → Recovery',
+        name: 'Unrecoverable Stall (<21°C, <15% Tank, Falling Pressure) → Technician Required',
         expected: 'Recovery',
         input: {
-          probes: baseProbes(26.0, 27.4),
+          probes: baseProbes(20.4, 21.9),
           pressure: {
-            currentKpa: 1.04,
+            currentKpa: 0.96,
             taredBaselineKpa: 1.5,
-            previousWindowDeltaKpa: -0.46,
+            previousWindowDeltaKpa: -0.54,
             timestamp: '10:00',
           },
+          gasTankLevelPct: 12,
           phCheck: { value: 6.5, recordedAt: '2026-12-03', daysAgo: 0, isDemoSample: true },
           flameStatus: 'Weak',
           flameWeakHoursAgo: 4,

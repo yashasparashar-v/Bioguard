@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { ChevronDown, ChevronUp, Download, Volume2, VolumeX } from 'lucide-react'
 import {
   CartesianGrid,
@@ -14,14 +14,20 @@ import type {
   DemoScenarioId,
   EventLogItem,
   Language,
+  LiveHardwareReading,
   PhCheck,
+  PressureReading,
   RuleThresholds,
   StoveSession,
+  TechnicianState,
+  TemperatureProbe,
 } from '../types/bioguard'
+import { readLiveHardwareReading } from '../data/hardwareAdapter'
 import { DEMO_SCENARIOS, SCENARIO_ORDER } from '../data/scenarios'
 import {
   DEFAULT_THRESHOLDS,
   evaluateDigesterState,
+  evaluateLiveHardwareReading,
 } from '../engine/ruleEngine'
 import { TRANSLATIONS } from '../i18n/translations'
 import { DigesterSceneSvg } from './DigesterSceneSvg'
@@ -30,14 +36,57 @@ interface DashboardSectionProps {
   language: Language
 }
 
+function toLocalDateTimeInputValue(date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+function csvEscape(value: string): string {
+  return `"${value.replace(/"/g, '""')}"`
+}
+
+type EditableThresholdKey =
+  | 'tempDropThresholdC'
+  | 'lowTempThresholdC'
+  | 'pressureDropThresholdKpa'
+  | 'phMin'
+  | 'phMax'
+
+interface ThresholdDrafts {
+  tempDropThresholdC: string
+  lowTempThresholdC: string
+  pressureDropThresholdKpa: string
+  phMin: string
+  phMax: string
+}
+
+function thresholdsToDrafts(t: RuleThresholds): ThresholdDrafts {
+  return {
+    tempDropThresholdC: String(t.tempDropThresholdC),
+    lowTempThresholdC: String(t.lowTempThresholdC),
+    pressureDropThresholdKpa: String(t.pressureDropThresholdKpa),
+    phMin: String(t.phMin),
+    phMax: String(t.phMax),
+  }
+}
+
 export function DashboardSection({ language }: DashboardSectionProps) {
   const t = TRANSLATIONS[language].demo
   const td = TRANSLATIONS[language].technicianDrawer
 
   // Default to 'recovery' ("Action needed") to match the reference design out-of-the-box
   const [scenarioId, setScenarioId] = useState<DemoScenarioId>('recovery')
+  const [liveHardwareMode, setLiveHardwareMode] = useState(false)
+  const [liveReading, setLiveReading] = useState<LiveHardwareReading | null>(
+    null,
+  )
+  const liveStepRef = useRef(0)
+  const previousLiveStateRef = useRef<TechnicianState | null>(null)
   const [thresholds, setThresholds] =
     useState<RuleThresholds>(DEFAULT_THRESHOLDS)
+  const [thresholdDrafts, setThresholdDrafts] = useState<ThresholdDrafts>(() =>
+    thresholdsToDrafts(DEFAULT_THRESHOLDS),
+  )
   const baseScenario = DEMO_SCENARIOS[scenarioId]
 
   const [flameStatus, setFlameStatus] = useState(baseScenario.flameStatus)
@@ -56,24 +105,45 @@ export function DashboardSection({ language }: DashboardSectionProps) {
   const [audioState, setAudioState] = useState<
     'idle' | 'playing' | 'unavailable'
   >('idle')
+  const audioRef = useRef<HTMLAudioElement | null>(null)
   const [techDrawerOpen, setTechDrawerOpen] = useState(false)
 
   // Manual pH form state inside technician drawer
   const [phInput, setPhInput] = useState(baseScenario.phCheck.value.toFixed(1))
-  const [dateInput, setDateInput] = useState(
-    new Date().toISOString().slice(0, 16),
-  )
+  const [dateInput, setDateInput] = useState(() => toLocalDateTimeInputValue())
   const [noteInput, setNoteInput] = useState('')
   const [phError, setPhError] = useState<string | null>(null)
   const [phSaved, setPhSaved] = useState(false)
 
+  const stopAudio = () => {
+    if (audioRef.current) {
+      audioRef.current.pause()
+      audioRef.current.currentTime = 0
+      audioRef.current = null
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel()
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      stopAudio()
+    }
+  }, [])
+
   const applyScenario = (id: DemoScenarioId) => {
+    stopAudio()
     const next = DEMO_SCENARIOS[id]
+    setLiveHardwareMode(false)
+    setLiveReading(null)
+    previousLiveStateRef.current = null
     setScenarioId(id)
     setFlameStatus(next.flameStatus)
     setFlameWeakHoursAgo(next.flameWeakHoursAgo)
     setPhCheck(next.phCheck)
     setPhInput(next.phCheck.value.toFixed(1))
+    setDateInput(toLocalDateTimeInputValue())
     setEvents(next.events)
     setStoveSession({ active: false, startedAt: null, expiresAt: null })
     setStoveRemainingSec(0)
@@ -82,6 +152,73 @@ export function DashboardSection({ language }: DashboardSectionProps) {
     setPhError(null)
     setPhSaved(false)
   }
+
+  const toggleLiveHardware = () => {
+    if (liveHardwareMode) {
+      applyScenario(scenarioId)
+      return
+    }
+    stopAudio()
+    liveStepRef.current = 0
+    previousLiveStateRef.current = null
+    setLiveHardwareMode(true)
+    setFlameStatus('Good')
+    setFlameWeakHoursAgo(null)
+    setStoveSession({ active: false, startedAt: null, expiresAt: null })
+    setLastLogMessage(null)
+    setAudioState('idle')
+    setEvents([])
+  }
+
+  useEffect(() => {
+    if (!liveHardwareMode) return
+    let cancelled = false
+
+    const poll = async () => {
+      const reading = await readLiveHardwareReading(liveStepRef.current)
+      if (cancelled) return
+      liveStepRef.current += 1
+      setLiveReading(reading)
+
+      const nextEval = evaluateLiveHardwareReading({
+        reading,
+        previousState: previousLiveStateRef.current,
+        stoveSession,
+        phCheck,
+        thresholds,
+      })
+
+      if (previousLiveStateRef.current !== nextEval.technicianState) {
+        const prevLabel = previousLiveStateRef.current
+        previousLiveStateRef.current = nextEval.technicianState
+        const sourceTag =
+          reading.source === 'hardware' ? 'ESP32' : 'Simulator'
+        setEvents((prev) => [
+          ...prev,
+          {
+            id: `live-${Date.now()}-${liveStepRef.current}`,
+            timestamp: reading.timestamp,
+            type: 'state_changed',
+            titleEn: `${reading.timestamp} ${prevLabel ? `${prevLabel} → ` : ''}${nextEval.technicianState} (${reading.slurryTempC.toFixed(1)}°C, ${reading.gasPressure})`,
+            titleKn: `${reading.timestamp} ${nextEval.statusHeadlineKn} (${reading.slurryTempC.toFixed(1)}°C, ${reading.gasPressure})`,
+            detailEn: `${sourceTag}: ${nextEval.whyEn}`,
+            detailKn: `${sourceTag}: ${nextEval.whyKn}`,
+            source: 'engine',
+          },
+        ])
+      }
+    }
+
+    void poll()
+    const timer = window.setInterval(() => {
+      void poll()
+    }, 4000)
+
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [liveHardwareMode, stoveSession, phCheck, thresholds])
 
   useEffect(() => {
     if (!stoveSession.active || !stoveSession.expiresAt) {
@@ -103,29 +240,76 @@ export function DashboardSection({ language }: DashboardSectionProps) {
     return () => window.clearInterval(timer)
   }, [stoveSession])
 
-  const evaluation = useMemo(
-    () =>
-      evaluateDigesterState({
-        probes: baseScenario.probes,
-        pressure: baseScenario.pressure,
-        phCheck,
-        flameStatus,
-        flameWeakHoursAgo,
+  const activeProbes: TemperatureProbe[] = useMemo(() => {
+    if (!liveHardwareMode || !liveReading) return baseScenario.probes
+    return [
+      {
+        id: 'slurry_core',
+        labelEn: 'Probe 1 · Slurry Core',
+        labelKn: 'ಪ್ರೋಬ್ 1 · ಸ್ಲರಿ ಒಳಭಾಗ',
+        valueC: liveReading.slurryTempC,
+        previousWindowC: liveReading.previousSlurryTempC,
+        timestamp: liveReading.timestamp,
+      },
+      ...baseScenario.probes.slice(1),
+    ]
+  }, [liveHardwareMode, liveReading, baseScenario.probes])
+
+  const activePressure: PressureReading = useMemo(() => {
+    if (!liveHardwareMode || !liveReading) return baseScenario.pressure
+    return {
+      currentKpa: liveReading.pressureKpa,
+      taredBaselineKpa: liveReading.taredBaselineKpa,
+      previousWindowDeltaKpa: Number(
+        (liveReading.pressureKpa - liveReading.taredBaselineKpa).toFixed(2),
+      ),
+      timestamp: liveReading.timestamp,
+    }
+  }, [liveHardwareMode, liveReading, baseScenario.pressure])
+
+  const activeGasTankLevelPct = useMemo(() => {
+    if (!liveHardwareMode || !liveReading) return baseScenario.gasTankLevelPct
+    if (typeof liveReading.gasTankLevelPct === 'number') {
+      return liveReading.gasTankLevelPct
+    }
+    const span = Math.max(0.2, liveReading.taredBaselineKpa - 0.85)
+    const ratio = (liveReading.pressureKpa - 0.85) / span
+    return Math.max(8, Math.min(92, Math.round(ratio * 80)))
+  }, [liveHardwareMode, liveReading, baseScenario.gasTankLevelPct])
+
+  const evaluation = useMemo(() => {
+    if (liveHardwareMode && liveReading) {
+      return evaluateLiveHardwareReading({
+        reading: liveReading,
+        previousState: previousLiveStateRef.current,
         stoveSession,
-        consecutiveStressWindows: baseScenario.consecutiveStressWindows,
-        hadPriorRecovery: baseScenario.hadPriorRecovery,
-        postRecoveryHealthyWindows: baseScenario.postRecoveryHealthyWindows,
+        phCheck,
         thresholds,
-      }),
-    [
-      baseScenario,
+      })
+    }
+    return evaluateDigesterState({
+      probes: baseScenario.probes,
+      pressure: baseScenario.pressure,
+      gasTankLevelPct: baseScenario.gasTankLevelPct,
       phCheck,
       flameStatus,
       flameWeakHoursAgo,
       stoveSession,
+      consecutiveStressWindows: baseScenario.consecutiveStressWindows,
+      hadPriorRecovery: baseScenario.hadPriorRecovery,
+      postRecoveryHealthyWindows: baseScenario.postRecoveryHealthyWindows,
       thresholds,
-    ],
-  )
+    })
+  }, [
+    liveHardwareMode,
+    liveReading,
+    baseScenario,
+    phCheck,
+    flameStatus,
+    flameWeakHoursAgo,
+    stoveSession,
+    thresholds,
+  ])
 
   const nowHHMM = () =>
     new Date().toLocaleTimeString([], {
@@ -177,8 +361,6 @@ export function DashboardSection({ language }: DashboardSectionProps) {
     const stamp = nowHHMM()
     const now = Date.now()
     const durationMs = thresholds.windowMinutesDemo * 60 * 1000
-    setFlameStatus('Good')
-    setFlameWeakHoursAgo(null)
     setStoveSession({
       active: true,
       startedAt: now,
@@ -201,21 +383,77 @@ export function DashboardSection({ language }: DashboardSectionProps) {
   }
 
   const handleListenKannada = async () => {
+    if (audioState === 'playing') {
+      stopAudio()
+      setAudioState('idle')
+      return
+    }
+    stopAudio()
+
+    const audioPath = evaluation.audioAssetPath || baseScenario.audioAssetPath
     try {
-      const res = await fetch(baseScenario.audioAssetPath, { method: 'HEAD' })
+      const res = await fetch(audioPath, { method: 'HEAD' })
       const contentType = res.headers.get('content-type') ?? ''
-      if (!res.ok || !contentType.startsWith('audio/')) {
-        setAudioState('unavailable')
+      if (res.ok && contentType.startsWith('audio/')) {
+        const audio = new Audio(audioPath)
+        audio.playbackRate = 0.85
+        audioRef.current = audio
+        audioRef.current = audio
+        audio.onended = () => {
+          audioRef.current = null
+          setAudioState('idle')
+        }
+        audio.onerror = () => {
+          audioRef.current = null
+          setAudioState('unavailable')
+        }
+        await audio.play()
+        setAudioState('playing')
         return
       }
-      const audio = new Audio(baseScenario.audioAssetPath)
-      audio.onended = () => setAudioState('idle')
-      audio.onerror = () => setAudioState('unavailable')
-      await audio.play()
-      setAudioState('playing')
     } catch {
-      setAudioState('unavailable')
+      // Fall through to Kannada speech synthesis check if available
     }
+
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      const voices = window.speechSynthesis.getVoices()
+      const kannadaVoice = voices.find((v) =>
+        v.lang.toLowerCase().startsWith('kn'),
+      )
+      if (kannadaVoice) {
+        const utterance = new SpeechSynthesisUtterance(
+          `${evaluation.actionKn} ${evaluation.whyKn}`,
+        )
+        utterance.voice = kannadaVoice
+        utterance.lang = kannadaVoice.lang
+        utterance.rate = 0.8
+        utterance.onend = () => setAudioState('idle')
+        utterance.onerror = () => setAudioState('unavailable')
+        setAudioState('playing')
+        window.speechSynthesis.speak(utterance)
+        return
+      }
+      if (language === 'en') {
+        const englishVoice = voices.find((v) =>
+          v.lang.toLowerCase().startsWith('en'),
+        )
+        const utterance = new SpeechSynthesisUtterance(
+          `${evaluation.actionEn} ${evaluation.whyEn}`,
+        )
+        if (englishVoice) {
+          utterance.voice = englishVoice
+          utterance.lang = englishVoice.lang
+        }
+        utterance.rate = 0.8
+        utterance.onend = () => setAudioState('idle')
+        utterance.onerror = () => setAudioState('unavailable')
+        setAudioState('playing')
+        window.speechSynthesis.speak(utterance)
+        return
+      }
+    }
+
+    setAudioState('unavailable')
   }
 
   const handlePhSubmit = (e: FormEvent) => {
@@ -228,9 +466,10 @@ export function DashboardSection({ language }: DashboardSectionProps) {
     }
     setPhError(null)
     const val = Number(parsed.toFixed(1))
+    const recordedAt = dateInput.trim() || toLocalDateTimeInputValue()
     setPhCheck({
       value: val,
-      recordedAt: dateInput,
+      recordedAt,
       daysAgo: 0,
       note: noteInput.trim() || undefined,
       isDemoSample: false,
@@ -258,16 +497,16 @@ export function DashboardSection({ language }: DashboardSectionProps) {
       'Section,Key,Value,Unit,Timestamp,Source',
       `State,InternalState,${evaluation.technicianState},state,${nowHHMM()},RuleEngine`,
       `State,FarmerLight,${evaluation.farmerStatus},light,${nowHHMM()},RuleEngine`,
-      ...baseScenario.probes.map(
+      ...activeProbes.map(
         (p) =>
-          `Probe,${p.labelEn},${p.valueC.toFixed(1)},degC,${p.timestamp},Demo(${scenarioId})`,
+          `Probe,${p.labelEn},${p.valueC.toFixed(1)},degC,${p.timestamp},${liveHardwareMode ? 'LiveHardware' : `Demo(${scenarioId})`}`,
       ),
-      `Pressure,Current,${baseScenario.pressure.currentKpa.toFixed(2)},kPa,${baseScenario.pressure.timestamp},Demo(${scenarioId})`,
-      `Pressure,TaredBaseline,${baseScenario.pressure.taredBaselineKpa.toFixed(2)},kPa,${baseScenario.pressure.timestamp},Demo(${scenarioId})`,
+      `Pressure,Current,${activePressure.currentKpa.toFixed(2)},kPa,${activePressure.timestamp},${liveHardwareMode ? 'LiveHardware' : `Demo(${scenarioId})`}`,
+      `Pressure,TaredBaseline,${activePressure.taredBaselineKpa.toFixed(2)},kPa,${activePressure.timestamp},${liveHardwareMode ? 'LiveHardware' : `Demo(${scenarioId})`}`,
       `pH,Latest,${phCheck.value.toFixed(1)},pH,${phCheck.recordedAt},${phCheck.isDemoSample ? 'Demo' : 'User'}`,
       ...events.map(
         (ev) =>
-          `Event,"${ev.titleEn.replace(/"/g, '""')}","${ev.detailEn.replace(/"/g, '""')}",event,${ev.timestamp},${ev.source}`,
+          `Event,${csvEscape(ev.titleEn)},${csvEscape(ev.detailEn)},event,${ev.timestamp},${ev.source}`,
       ),
     ]
     const blob = new Blob([lines.join('\n')], {
@@ -288,9 +527,7 @@ export function DashboardSection({ language }: DashboardSectionProps) {
   const isRed = evaluation.farmerStatus === 'RED'
 
   const deltaKpa = Number(
-    (
-      baseScenario.pressure.currentKpa - baseScenario.pressure.taredBaselineKpa
-    ).toFixed(2),
+    (activePressure.currentKpa - activePressure.taredBaselineKpa).toFixed(2),
   )
 
   return (
@@ -304,7 +541,7 @@ export function DashboardSection({ language }: DashboardSectionProps) {
           {t.subtext}
         </p>
 
-        {/* Scenario Pill Buttons */}
+        {/* Scenario Pill Buttons + Live Hardware Toggle */}
         <div
           className="mt-5 flex flex-wrap items-center gap-2"
           role="group"
@@ -312,7 +549,7 @@ export function DashboardSection({ language }: DashboardSectionProps) {
         >
           {SCENARIO_ORDER.map((id) => {
             const sc = DEMO_SCENARIOS[id]
-            const active = scenarioId === id
+            const active = !liveHardwareMode && scenarioId === id
             return (
               <button
                 key={id}
@@ -329,6 +566,24 @@ export function DashboardSection({ language }: DashboardSectionProps) {
               </button>
             )
           })}
+          <button
+            type="button"
+            onClick={toggleLiveHardware}
+            aria-pressed={liveHardwareMode}
+            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-4 text-xs font-medium transition-colors sm:text-[13px] ${
+              liveHardwareMode
+                ? 'border-[#227858] bg-[#227858] text-white'
+                : 'border-[#DDE2DA] bg-white text-[#18201B] hover:border-[#227858]'
+            }`}
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                liveHardwareMode ? 'bg-white' : 'bg-[#227858]'
+              }`}
+              aria-hidden="true"
+            />
+            {language === 'en' ? 'Live Hardware' : 'ಲೈವ್ ಹಾರ್ಡ್‌ವೇರ್'}
+          </button>
         </div>
 
         {/* Interactive Cross-Section SVG Scene */}
@@ -336,8 +591,9 @@ export function DashboardSection({ language }: DashboardSectionProps) {
           <DigesterSceneSvg
             language={language}
             evaluation={evaluation}
-            probes={baseScenario.probes}
+            probes={activeProbes}
             flameStatus={flameStatus}
+            gasTankLevelPct={activeGasTankLevelPct}
           />
         </div>
 
@@ -416,7 +672,11 @@ export function DashboardSection({ language }: DashboardSectionProps) {
               {t.internalStateLabel}
             </p>
             <p className="mt-0.5 text-lg font-bold text-[#18201B]">
-              {evaluation.technicianState}
+              {evaluation.technicianState === 'Recovery'
+                ? language === 'en'
+                  ? 'Technician Required — Unrecoverable Stall'
+                  : 'ತಂತ್ರಜ್ಞರ ಭೇಟಿ ಅಗತ್ಯ — ಸ್ಥಗಿತಗೊಂಡ ಸ್ಥಿತಿ'
+                : evaluation.technicianState}
             </p>
 
             {evaluation.firedSignals.length === 0 ? (
@@ -443,7 +703,7 @@ export function DashboardSection({ language }: DashboardSectionProps) {
             <h3 className="text-sm font-semibold text-[#18201B]">
               {t.timelineTitle}
             </h3>
-            <ul className="mt-3 space-y-2.5 text-xs leading-relaxed text-[#18201B]">
+            <ul className="mt-3 max-h-48 space-y-2.5 overflow-y-auto pr-1 text-xs leading-relaxed text-[#18201B]">
               {events.map((evt) => (
                 <li key={evt.id}>
                   {language === 'en' ? evt.titleEn : evt.titleKn}
@@ -590,7 +850,7 @@ export function DashboardSection({ language }: DashboardSectionProps) {
 
                 {/* 4 Probes + Pressure */}
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-                  {baseScenario.probes.map((probe) => (
+                  {activeProbes.map((probe) => (
                     <div
                       key={probe.id}
                       className="rounded-lg border border-[#DDE2DA] bg-[#F4F6F1] p-3"
@@ -608,7 +868,7 @@ export function DashboardSection({ language }: DashboardSectionProps) {
                       {td.pressureTitle}
                     </p>
                     <p className="mt-1 font-mono text-lg font-semibold text-[#18201B]">
-                      {baseScenario.pressure.currentKpa.toFixed(2)} kPa
+                      {activePressure.currentKpa.toFixed(2)} kPa
                     </p>
                     <p className="font-mono text-[11px] text-[#5C665E]">
                       {td.deltaLabel}{' '}
@@ -629,7 +889,7 @@ export function DashboardSection({ language }: DashboardSectionProps) {
                       </span>
                     </div>
                     <div className="mt-3 h-52 w-full">
-                      <ResponsiveContainer width="100%" height="100%">
+                      <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                         <LineChart
                           data={baseScenario.temperatureSeries}
                           margin={{ top: 8, right: 12, left: -16, bottom: 0 }}
@@ -652,14 +912,14 @@ export function DashboardSection({ language }: DashboardSectionProps) {
                           <Line
                             type="monotone"
                             dataKey="slurryC"
-                            name="Slurry °C"
+                            name={td.chartSlurryLabel}
                             stroke="#227858"
                             strokeWidth={2}
                           />
                           <Line
                             type="monotone"
                             dataKey="outsideC"
-                            name="Outside °C"
+                            name={td.chartOutsideLabel}
                             stroke="#5C665E"
                             strokeWidth={1.5}
                             strokeDasharray="4 4"
@@ -757,82 +1017,96 @@ export function DashboardSection({ language }: DashboardSectionProps) {
                     {td.thresholdsNote}
                   </p>
                   <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-5">
-                    <label className="text-[11px] text-[#5C665E]">
-                      Temp drop (°C)
-                      <input
-                        type="number"
-                        step="0.1"
-                        value={thresholds.tempDropThresholdC}
-                        onChange={(e) =>
-                          setThresholds({
-                            ...thresholds,
-                            tempDropThresholdC: Number(e.target.value) || 1.0,
-                          })
-                        }
-                        className="mt-1 block min-h-[34px] w-full rounded border border-[#DDE2DA] bg-[#F4F6F1] px-2 font-mono text-xs text-[#18201B]"
-                      />
-                    </label>
-                    <label className="text-[11px] text-[#5C665E]">
-                      Low temp (°C)
-                      <input
-                        type="number"
-                        step="0.5"
-                        value={thresholds.lowTempThresholdC}
-                        onChange={(e) =>
-                          setThresholds({
-                            ...thresholds,
-                            lowTempThresholdC: Number(e.target.value) || 28.0,
-                          })
-                        }
-                        className="mt-1 block min-h-[34px] w-full rounded border border-[#DDE2DA] bg-[#F4F6F1] px-2 font-mono text-xs text-[#18201B]"
-                      />
-                    </label>
-                    <label className="text-[11px] text-[#5C665E]">
-                      Pressure drop (kPa)
-                      <input
-                        type="number"
-                        step="0.05"
-                        value={thresholds.pressureDropThresholdKpa}
-                        onChange={(e) =>
-                          setThresholds({
-                            ...thresholds,
-                            pressureDropThresholdKpa:
-                              Number(e.target.value) || 0.3,
-                          })
-                        }
-                        className="mt-1 block min-h-[34px] w-full rounded border border-[#DDE2DA] bg-[#F4F6F1] px-2 font-mono text-xs text-[#18201B]"
-                      />
-                    </label>
-                    <label className="text-[11px] text-[#5C665E]">
-                      pH min
-                      <input
-                        type="number"
-                        step="0.1"
-                        value={thresholds.phMin}
-                        onChange={(e) =>
-                          setThresholds({
-                            ...thresholds,
-                            phMin: Number(e.target.value) || 6.8,
-                          })
-                        }
-                        className="mt-1 block min-h-[34px] w-full rounded border border-[#DDE2DA] bg-[#F4F6F1] px-2 font-mono text-xs text-[#18201B]"
-                      />
-                    </label>
-                    <label className="text-[11px] text-[#5C665E]">
-                      pH max
-                      <input
-                        type="number"
-                        step="0.1"
-                        value={thresholds.phMax}
-                        onChange={(e) =>
-                          setThresholds({
-                            ...thresholds,
-                            phMax: Number(e.target.value) || 7.4,
-                          })
-                        }
-                        className="mt-1 block min-h-[34px] w-full rounded border border-[#DDE2DA] bg-[#F4F6F1] px-2 font-mono text-xs text-[#18201B]"
-                      />
-                    </label>
+                    {(
+                      [
+                        {
+                          key: 'tempDropThresholdC',
+                          label: td.tempDropLabel,
+                          step: '0.1',
+                          min: 0.1,
+                          max: 20,
+                        },
+                        {
+                          key: 'lowTempThresholdC',
+                          label: td.lowTempLabel,
+                          step: '0.5',
+                          min: 0,
+                          max: 50,
+                        },
+                        {
+                          key: 'pressureDropThresholdKpa',
+                          label: td.pressureDropLabel,
+                          step: '0.05',
+                          min: 0.05,
+                          max: 10,
+                        },
+                        {
+                          key: 'phMin',
+                          label: td.phMinLabel,
+                          step: '0.1',
+                          min: 0,
+                          max: 14,
+                        },
+                        {
+                          key: 'phMax',
+                          label: td.phMaxLabel,
+                          step: '0.1',
+                          min: 0,
+                          max: 14,
+                        },
+                      ] as {
+                        key: EditableThresholdKey
+                        label: string
+                        step: string
+                        min: number
+                        max: number
+                      }[]
+                    ).map(({ key, label, step, min, max }) => (
+                      <label key={key} className="text-[11px] text-[#5C665E]">
+                        {label}
+                        <input
+                          type="number"
+                          step={step}
+                          min={min}
+                          max={max}
+                          value={thresholdDrafts[key]}
+                          onChange={(e) => {
+                            const raw = e.target.value
+                            setThresholdDrafts((prev) => ({
+                              ...prev,
+                              [key]: raw,
+                            }))
+                            if (raw.trim() === '') return
+                            const num = Number(raw)
+                            if (
+                              Number.isFinite(num) &&
+                              num >= min &&
+                              num <= max
+                            ) {
+                              setThresholds((prev) => ({
+                                ...prev,
+                                [key]: num,
+                              }))
+                            }
+                          }}
+                          onBlur={() => {
+                            const num = Number(thresholdDrafts[key])
+                            const valid =
+                              thresholdDrafts[key].trim() !== '' &&
+                              Number.isFinite(num) &&
+                              num >= min &&
+                              num <= max
+                            if (!valid) {
+                              setThresholdDrafts((prev) => ({
+                                ...prev,
+                                [key]: String(thresholds[key]),
+                              }))
+                            }
+                          }}
+                          className="mt-1 block min-h-[34px] w-full rounded border border-[#DDE2DA] bg-[#F4F6F1] px-2 font-mono text-xs text-[#18201B]"
+                        />
+                      </label>
+                    ))}
                   </div>
                 </div>
               </div>

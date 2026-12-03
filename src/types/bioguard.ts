@@ -18,6 +18,21 @@ export type DemoScenarioId =
 
 export type FeedStatus = 'Normal' | 'Half' | 'Paused'
 export type FlameStatus = 'Good' | 'Weak'
+export type TempTrend = 'up' | 'down' | 'flat'
+export type GasPressureState = 'OK' | 'LOW'
+
+export interface LiveHardwareReading {
+  slurryTempC: number
+  previousSlurryTempC: number
+  tempTrend: TempTrend
+  gasPressure: GasPressureState
+  pressureKpa: number
+  taredBaselineKpa: number
+  gasTankLevelPct?: number
+  lastFedAt: string | null
+  timestamp: string
+  source: 'hardware' | 'simulator'
+}
 
 export interface TemperatureProbe {
   id: 'slurry_core' | 'slurry_upper' | 'ambient_air' | 'inlet_water'
@@ -111,6 +126,7 @@ export interface ScenarioData {
   summaryKn: string
   probes: TemperatureProbe[]
   pressure: PressureReading
+  gasTankLevelPct: number
   phCheck: PhCheck
   feedStatus: FeedStatus
   flameStatus: FlameStatus
@@ -138,4 +154,5 @@ export interface RuleEngineEvaluation {
   statusHeadlineKn: string
   statusSubtextEn: string
   statusSubtextKn: string
+  audioAssetPath: string
 }
