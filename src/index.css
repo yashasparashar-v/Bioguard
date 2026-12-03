@@ -1,0 +1,44 @@
+@import "tailwindcss";
+
+@theme {
+  --color-bg: #f4f6f1;
+  --color-surface: #ffffff;
+  --color-ink: #18201b;
+  --color-ink-muted: #5c665e;
+  --color-border-hairline: #dde2da;
+  --color-brand-green: #227858;
+  --color-brand-green-hover: #1b6046;
+  --color-status-green: #2e8b63;
+  --color-status-yellow: #e5a922;
+  --color-status-red: #d95b43;
+
+  --font-sans: "Inter", "Noto Sans Kannada", system-ui, -apple-system, sans-serif;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    font-family: var(--font-sans);
+    background-color: #f4f6f1;
+    color: #18201b;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+
+  :focus-visible {
+    outline: 2px solid #227858;
+    outline-offset: 2px;
+  }
+}
