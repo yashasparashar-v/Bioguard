@@ -68,6 +68,25 @@ export interface Translations {
     stoveBtn: string
     resetBtn: string
     loggedNotice: string
+    currentReadings: {
+      title: string
+      warmthLabel: string
+      pressureLabel: string
+      gasInTankLabel: string
+      pressureOk: string
+      pressureLow: string
+      pressureStoveActive: string
+      tempLow: string
+      tempDropping: string
+      tempNormal: string
+      tankLow: string
+      tankModerate: string
+      tankGood: string
+      minutesShort: string
+      liveConnecting: string
+      liveEsp32: string
+      liveSimulator: string
+    }
   }
   technicianDrawer: {
     probesTitle: string
@@ -201,6 +220,25 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       stoveBtn: 'STOVE',
       resetBtn: 'Reset',
       loggedNotice: 'Recorded:',
+      currentReadings: {
+        title: 'Current Readings',
+        warmthLabel: 'Digester Warmth',
+        pressureLabel: 'Gas Pressure',
+        gasInTankLabel: 'Gas in Tank',
+        pressureOk: 'OK',
+        pressureLow: 'Low',
+        pressureStoveActive: 'Stove active',
+        tempLow: 'Low',
+        tempDropping: 'Dropping',
+        tempNormal: 'Normal',
+        tankLow: 'Low',
+        tankModerate: 'Moderate',
+        tankGood: 'Good',
+        minutesShort: 'min',
+        liveConnecting: 'Connecting to ESP32…',
+        liveEsp32: 'Live ESP32 connected',
+        liveSimulator: 'ESP32 offline · Fallback simulator',
+      },
     },
     technicianDrawer: {
       probesTitle: 'Live probe channels (demo values)',
@@ -364,6 +402,25 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       stoveBtn: 'STOVE',
       resetBtn: 'ಮರುಹೊಂದಿಸಿ',
       loggedNotice: 'ದಾಖಲಾಗಿದೆ:',
+      currentReadings: {
+        title: 'ಪ್ರಸ್ತುತ ಮಾಹಿತಿ',
+        warmthLabel: 'ಗುಂಡಿಯ ಉಷ್ಣತೆ',
+        pressureLabel: 'ಅನಿಲದ ಒತ್ತಡ',
+        gasInTankLabel: 'ಟ್ಯಾಂಕ್‌ನಲ್ಲಿ ಅನಿಲ',
+        pressureOk: 'ಸರಿಯಾಗಿದೆ',
+        pressureLow: 'ಕಡಿಮೆ ಇದೆ',
+        pressureStoveActive: 'ಒಲೆ ಬಳಕೆ',
+        tempLow: 'ಕಡಿಮೆ ಇದೆ',
+        tempDropping: 'ಇಳಿಕೆಯಲ್ಲಿದೆ',
+        tempNormal: 'ಸಾಮಾನ್ಯ',
+        tankLow: 'ಕಡಿಮೆ ಇದೆ',
+        tankModerate: 'ಮಧ್ಯಮ',
+        tankGood: 'ಚೆನ್ನಾಗಿದೆ',
+        minutesShort: 'ನಿಮಿಷ',
+        liveConnecting: 'ESP32 ಸಂಪರ್ಕಿಸಲಾಗುತ್ತಿದೆ…',
+        liveEsp32: 'ESP32 ನೇರ ಸಂಪರ್ಕದಲ್ಲಿದೆ',
+        liveSimulator: 'ESP32 ಸಂಪರ್ಕವಿಲ್ಲ · ಸಿಮ್ಯುಲೇಟರ್ ಚಾಲನೆಯಲ್ಲಿದೆ',
+      },
     },
     technicianDrawer: {
       probesTitle: 'ಪ್ರೋಬ್ ಚಾನೆಲ್‌ಗಳು (ಡೆಮೊ ಮೌಲ್ಯಗಳು)',

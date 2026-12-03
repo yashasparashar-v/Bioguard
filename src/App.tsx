@@ -2,9 +2,6 @@ import { useEffect, useState } from 'react'
 import type { Language } from './types/bioguard'
 import { Navbar } from './components/Navbar'
 import { DashboardSection } from './components/DashboardSection'
-import { HowItWorksSection } from './components/HowItWorksSection'
-import { LimitationsSection } from './components/LimitationsSection'
-import { FooterSection } from './components/FooterSection'
 
 export function App() {
   const [language, setLanguage] = useState<Language>('en')
@@ -18,10 +15,7 @@ export function App() {
       <Navbar language={language} onToggleLanguage={setLanguage} />
       <main>
         <DashboardSection language={language} />
-        <HowItWorksSection language={language} />
-        <LimitationsSection language={language} />
       </main>
-      <FooterSection language={language} />
     </div>
   )
 }

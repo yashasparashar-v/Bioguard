@@ -20,22 +20,9 @@ export function Navbar({ language, onToggleLanguage }: NavbarProps) {
         </a>
 
         <nav
-          className="flex items-center gap-3 sm:gap-7"
+          className="flex items-center"
           aria-label="Primary navigation"
         >
-          <a
-            href="#demo"
-            className="text-xs font-medium text-[#5C665E] transition-colors hover:text-[#18201B] sm:text-sm"
-          >
-            {t.demo}
-          </a>
-          <a
-            href="#limits"
-            className="text-xs font-medium text-[#5C665E] transition-colors hover:text-[#18201B] sm:text-sm"
-          >
-            {t.limits}
-          </a>
-
           <button
             type="button"
             onClick={() => onToggleLanguage(language === 'en' ? 'kn' : 'en')}

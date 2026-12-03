@@ -530,6 +530,91 @@ export function DashboardSection({ language }: DashboardSectionProps) {
     (activePressure.currentKpa - activePressure.taredBaselineKpa).toFixed(2),
   )
 
+  const coreProbe = activeProbes[0]
+  const coreTempDelta = Number(
+    (coreProbe.valueC - coreProbe.previousWindowC).toFixed(1),
+  )
+
+  const tempBadge =
+    coreProbe.valueC < thresholds.lowTempThresholdC
+      ? {
+          label: t.currentReadings.tempLow,
+          className: 'bg-[#D95B43]/12 text-[#B8412B]',
+        }
+      : coreTempDelta <= -thresholds.tempDropThresholdC
+        ? {
+            label: t.currentReadings.tempDropping,
+            className: 'bg-[#E5A922]/15 text-[#9A6B06]',
+          }
+        : {
+            label: t.currentReadings.tempNormal,
+            className: 'bg-[#2E8B63]/12 text-[#1E6B4B]',
+          }
+
+  const isPressureLow = evaluation.gasAvailability === 'LOW'
+  const isStoveActive = evaluation.gasAvailability === 'STOVE_USE'
+  const pressureValue = isPressureLow
+    ? t.currentReadings.pressureLow
+    : t.currentReadings.pressureOk
+  const pressureBadge = isPressureLow
+    ? {
+        label: t.currentReadings.pressureLow,
+        className: isRed
+          ? 'bg-[#D95B43]/12 text-[#B8412B]'
+          : 'bg-[#E5A922]/15 text-[#9A6B06]',
+      }
+    : isStoveActive
+      ? {
+          label: t.currentReadings.pressureStoveActive,
+          className: 'bg-[#E5A922]/15 text-[#9A6B06]',
+        }
+      : {
+          label: t.currentReadings.pressureOk,
+          className: 'bg-[#2E8B63]/12 text-[#1E6B4B]',
+        }
+
+  const clampedGasPct = Math.max(
+    0,
+    Math.min(100, Math.round(activeGasTankLevelPct)),
+  )
+  const gasMinutes = Math.round(clampedGasPct * 0.9)
+  const tankBadge =
+    clampedGasPct < 20
+      ? {
+          label: t.currentReadings.tankLow,
+          className: 'bg-[#D95B43]/12 text-[#B8412B]',
+        }
+      : clampedGasPct < 40
+        ? {
+            label: t.currentReadings.tankModerate,
+            className: 'bg-[#E5A922]/15 text-[#9A6B06]',
+          }
+        : {
+            label: t.currentReadings.tankGood,
+            className: 'bg-[#2E8B63]/12 text-[#1E6B4B]',
+          }
+
+  const readingRows = [
+    {
+      id: 'warmth',
+      label: t.currentReadings.warmthLabel,
+      value: `${coreProbe.valueC.toFixed(1)} °C`,
+      badge: tempBadge,
+    },
+    {
+      id: 'pressure',
+      label: t.currentReadings.pressureLabel,
+      value: pressureValue,
+      badge: pressureBadge,
+    },
+    {
+      id: 'tank',
+      label: t.currentReadings.gasInTankLabel,
+      value: `${clampedGasPct}% (~${gasMinutes} ${t.currentReadings.minutesShort})`,
+      badge: tankBadge,
+    },
+  ]
+
   return (
     <section id="demo" className="bg-[#F4F6F1] pt-4 pb-14 sm:pb-16">
       <div className="mx-auto max-w-5xl px-5 sm:px-8">
@@ -541,49 +626,84 @@ export function DashboardSection({ language }: DashboardSectionProps) {
           {t.subtext}
         </p>
 
-        {/* Scenario Pill Buttons + Live Hardware Toggle */}
-        <div
-          className="mt-5 flex flex-wrap items-center gap-2"
-          role="group"
-          aria-label="Demo scenarios"
-        >
-          {SCENARIO_ORDER.map((id) => {
-            const sc = DEMO_SCENARIOS[id]
-            const active = !liveHardwareMode && scenarioId === id
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => applyScenario(id)}
-                aria-pressed={active}
-                className={`min-h-[36px] rounded-full border px-4 text-xs font-medium transition-colors sm:text-[13px] ${
-                  active
-                    ? 'border-[#18201B] bg-[#18201B] text-white'
-                    : 'border-[#DDE2DA] bg-white text-[#18201B] hover:border-[#18201B]/40'
-                }`}
-              >
-                {language === 'en' ? sc.nameEn : sc.nameKn}
-              </button>
-            )
-          })}
-          <button
-            type="button"
-            onClick={toggleLiveHardware}
-            aria-pressed={liveHardwareMode}
-            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-4 text-xs font-medium transition-colors sm:text-[13px] ${
-              liveHardwareMode
-                ? 'border-[#227858] bg-[#227858] text-white'
-                : 'border-[#DDE2DA] bg-white text-[#18201B] hover:border-[#227858]'
-            }`}
+        {/* Segmented Control Bar: 5 Scenario Buttons + Live Hardware Toggle */}
+        <div className="mt-5 flex flex-wrap items-center gap-3">
+          <div
+            className="inline-flex flex-wrap items-center gap-1 rounded-full bg-stone-200/70 p-1.5"
+            role="group"
+            aria-label="Demo scenarios"
           >
-            <span
-              className={`h-2 w-2 rounded-full ${
-                liveHardwareMode ? 'bg-white' : 'bg-[#227858]'
+            {SCENARIO_ORDER.map((id) => {
+              const sc = DEMO_SCENARIOS[id]
+              const active = !liveHardwareMode && scenarioId === id
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => applyScenario(id)}
+                  aria-pressed={active}
+                  className={`min-h-[36px] rounded-full px-4 text-xs font-medium transition-all duration-200 sm:text-[13px] ${
+                    active
+                      ? 'bg-white text-[#18201B] shadow-sm'
+                      : 'text-[#5C665E] hover:bg-white/50 hover:text-[#18201B]'
+                  }`}
+                >
+                  {language === 'en' ? sc.nameEn : sc.nameKn}
+                </button>
+              )
+            })}
+            <button
+              type="button"
+              onClick={toggleLiveHardware}
+              aria-pressed={liveHardwareMode}
+              className={`inline-flex min-h-[36px] items-center gap-2 rounded-full px-4 text-xs font-medium transition-all duration-200 sm:text-[13px] ${
+                liveHardwareMode
+                  ? 'bg-white text-[#18201B] shadow-sm'
+                  : 'text-[#5C665E] hover:bg-white/50 hover:text-[#18201B]'
               }`}
-              aria-hidden="true"
-            />
-            {language === 'en' ? 'Live Hardware' : 'ಲೈವ್ ಹಾರ್ಡ್‌ವೇರ್'}
-          </button>
+            >
+              <span className="relative flex h-2 w-2" aria-hidden="true">
+                {liveHardwareMode && (
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#2E8B63] opacity-75" />
+                )}
+                <span
+                  className={`relative inline-flex h-2 w-2 rounded-full transition-colors duration-200 ${
+                    liveHardwareMode ? 'bg-[#2E8B63]' : 'bg-[#2E8B63]/60'
+                  }`}
+                />
+              </span>
+              {language === 'en' ? 'Live Hardware' : 'ಲೈವ್ ಹಾರ್ಡ್‌ವೇರ್'}
+            </button>
+          </div>
+
+          {liveHardwareMode && (
+            <span
+              role="status"
+              className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium ${
+                liveReading?.source === 'hardware'
+                  ? 'border-[#2E8B63]/25 bg-[#2E8B63]/10 text-[#1E6B4B]'
+                  : liveReading?.source === 'simulator'
+                    ? 'border-[#E5A922]/35 bg-[#E5A922]/12 text-[#8C6104]'
+                    : 'border-stone-200/80 bg-white text-[#5C665E]'
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  liveReading?.source === 'hardware'
+                    ? 'bg-[#2E8B63]'
+                    : liveReading?.source === 'simulator'
+                      ? 'bg-[#E5A922]'
+                      : 'bg-stone-400'
+                }`}
+                aria-hidden="true"
+              />
+              {liveReading?.source === 'hardware'
+                ? t.currentReadings.liveEsp32
+                : liveReading?.source === 'simulator'
+                  ? t.currentReadings.liveSimulator
+                  : t.currentReadings.liveConnecting}
+            </span>
+          )}
         </div>
 
         {/* Interactive Cross-Section SVG Scene */}
@@ -597,19 +717,59 @@ export function DashboardSection({ language }: DashboardSectionProps) {
           />
         </div>
 
+        {/* 3-Row Current Readings Table */}
+        <div className="mt-6 overflow-hidden rounded-2xl border border-stone-200/80 bg-white shadow-sm">
+          <div className="border-b border-stone-200/70 bg-stone-50/70 px-5 py-3">
+            <h3 className="text-xs font-medium tracking-wider text-stone-400 uppercase">
+              {t.currentReadings.title}
+            </h3>
+          </div>
+          <table className="w-full border-collapse text-left">
+            <thead className="sr-only">
+              <tr>
+                <th scope="col">Metric</th>
+                <th scope="col">Reading</th>
+                <th scope="col">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-stone-200/70">
+              {readingRows.map((row) => (
+                <tr
+                  key={row.id}
+                  className="transition-colors hover:bg-stone-50/60"
+                >
+                  <td className="px-5 py-3.5 text-sm font-medium text-[#18201B]">
+                    {row.label}
+                  </td>
+                  <td className="px-5 py-3.5 text-right font-mono text-sm font-bold text-[#18201B] tabular-nums">
+                    {row.value}
+                  </td>
+                  <td className="w-px py-3.5 pr-5 pl-2 text-right whitespace-nowrap">
+                    <span
+                      className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ${row.badge.className}`}
+                    >
+                      {row.badge.label}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
         {/* 3-Card Diagnostic Row: Farmer box | Why? (technician view) | Event timeline */}
-        <div className="mt-6 grid gap-4 md:grid-cols-3">
+        <div className="mt-6 grid items-stretch gap-5 md:grid-cols-3">
           {/* Card 1: Farmer box */}
-          <div className="rounded-xl border border-[#DDE2DA] bg-white p-5">
+          <div className="flex h-full flex-col rounded-2xl border border-stone-200/80 bg-white p-6 shadow-sm">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-[#18201B]">
+              <h3 className="text-xs font-medium tracking-wider text-stone-400 uppercase">
                 {t.farmerBoxTitle}
               </h3>
               <button
                 type="button"
                 onClick={handleListenKannada}
                 title={t.listenKannada}
-                className="inline-flex items-center gap-1 rounded-md border border-[#DDE2DA] bg-[#F4F6F1] px-2 py-1 text-[11px] font-medium text-[#5C665E] hover:text-[#18201B]"
+                className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-stone-50 px-2.5 py-1 text-[11px] font-medium text-[#5C665E] transition-colors hover:border-stone-300 hover:text-[#18201B]"
               >
                 {audioState === 'unavailable' ? (
                   <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
@@ -624,54 +784,54 @@ export function DashboardSection({ language }: DashboardSectionProps) {
               </button>
             </div>
 
-            {/* 3 LED lights */}
-            <div className="mt-4 flex items-center gap-3" aria-hidden="true">
+            {/* 3 Tactile Hardware LED lights */}
+            <div className="mt-5 flex items-center gap-3.5" aria-hidden="true">
               <span
-                className={`h-8 w-8 rounded-full transition-all ${
+                className={`h-8 w-8 rounded-full transition-all duration-200 ${
                   isGreen
-                    ? 'bg-[#2E8B63] ring-4 ring-[#2E8B63]/20'
-                    : 'bg-[#DCECE3]'
+                    ? 'bg-[#2E8B63] opacity-100 ring-4 ring-[#2E8B63]/25 shadow-[0_0_16px_rgba(46,139,99,0.55)]'
+                    : 'border border-black/15 bg-[#2E8B63] opacity-25 shadow-inner'
                 }`}
               />
               <span
-                className={`h-8 w-8 rounded-full transition-all ${
+                className={`h-8 w-8 rounded-full transition-all duration-200 ${
                   isYellow
-                    ? 'bg-[#E5A922] ring-4 ring-[#E5A922]/25'
-                    : 'bg-[#F5EED8]'
+                    ? 'bg-[#E5A922] opacity-100 ring-4 ring-[#E5A922]/30 shadow-[0_0_16px_rgba(229,169,34,0.55)]'
+                    : 'border border-black/15 bg-[#E5A922] opacity-25 shadow-inner'
                 }`}
               />
               <span
-                className={`h-8 w-8 rounded-full transition-all ${
+                className={`h-8 w-8 rounded-full transition-all duration-200 ${
                   isRed
-                    ? 'bg-[#D95B43] ring-4 ring-[#D95B43]/25'
-                    : 'bg-[#F2D9D2]'
+                    ? 'bg-[#D95B43] opacity-100 ring-4 ring-[#D95B43]/30 shadow-[0_0_16px_rgba(217,91,67,0.55)]'
+                    : 'border border-black/15 bg-[#D95B43] opacity-25 shadow-inner'
                 }`}
               />
             </div>
 
-            <p className="mt-4 text-[11px] font-bold tracking-[0.08em] text-[#18201B] uppercase">
+            <p className="mt-6 text-xs font-medium tracking-wider text-stone-400 uppercase">
               {t.actionLabel}
             </p>
-            <p className="mt-1.5 text-sm leading-relaxed text-[#18201B]">
+            <p className="mt-1.5 text-base font-bold leading-snug text-[#18201B] sm:text-[17px]">
               {language === 'en' ? evaluation.actionEn : evaluation.actionKn}
             </p>
 
             {audioState === 'unavailable' && (
-              <p className="mt-2 text-[11px] text-[#5C665E]">
+              <p className="mt-auto pt-3 text-[11px] text-[#5C665E]">
                 {t.audioUnavailable}
               </p>
             )}
           </div>
 
           {/* Card 2: Why? (technician view) */}
-          <div className="rounded-xl border border-[#DDE2DA] bg-white p-5">
-            <h3 className="text-sm font-semibold text-[#18201B]">
+          <div className="flex h-full flex-col rounded-2xl border border-stone-200/80 bg-white p-6 shadow-sm">
+            <h3 className="text-xs font-medium tracking-wider text-stone-400 uppercase">
               {t.whyTitle}
             </h3>
-            <p className="mt-2 text-xs text-[#5C665E]">
+            <p className="mt-4 text-xs text-stone-400">
               {t.internalStateLabel}
             </p>
-            <p className="mt-0.5 text-lg font-bold text-[#18201B]">
+            <p className="mt-0.5 text-lg font-bold tracking-tight text-[#18201B]">
               {evaluation.technicianState === 'Recovery'
                 ? language === 'en'
                   ? 'Technician Required — Unrecoverable Stall'
@@ -680,11 +840,11 @@ export function DashboardSection({ language }: DashboardSectionProps) {
             </p>
 
             {evaluation.firedSignals.length === 0 ? (
-              <p className="mt-2.5 text-xs leading-relaxed text-[#5C665E]">
+              <p className="mt-3 text-xs leading-relaxed text-[#5C665E]">
                 {t.noWarningSignals}
               </p>
             ) : (
-              <ul className="mt-2.5 list-disc space-y-1.5 pl-4 text-xs leading-relaxed text-[#18201B]">
+              <ul className="mt-3 list-disc space-y-1.5 pl-4 text-xs leading-relaxed text-[#18201B]">
                 {evaluation.firedSignals.map((sig) => (
                   <li key={sig.code}>
                     {language === 'en' ? sig.labelEn : sig.labelKn}
@@ -699,11 +859,11 @@ export function DashboardSection({ language }: DashboardSectionProps) {
           </div>
 
           {/* Card 3: Event timeline */}
-          <div className="rounded-xl border border-[#DDE2DA] bg-white p-5">
-            <h3 className="text-sm font-semibold text-[#18201B]">
+          <div className="flex h-full flex-col rounded-2xl border border-stone-200/80 bg-white p-6 shadow-sm">
+            <h3 className="text-xs font-medium tracking-wider text-stone-400 uppercase">
               {t.timelineTitle}
             </h3>
-            <ul className="mt-3 max-h-48 space-y-2.5 overflow-y-auto pr-1 text-xs leading-relaxed text-[#18201B]">
+            <ul className="mt-4 max-h-52 flex-1 space-y-2.5 overflow-y-auto pr-1 text-xs leading-relaxed text-[#18201B]">
               {events.map((evt) => (
                 <li key={evt.id}>
                   {language === 'en' ? evt.titleEn : evt.titleKn}

@@ -345,30 +345,6 @@ export function DigesterSceneSvg({
             fill={isAction ? '#D95B43' : '#323E39'}
           />
 
-          {/* Dashed Abandoned Plants Box */}
-          <rect
-            x="726"
-            y="296"
-            width="76"
-            height="56"
-            rx="10"
-            fill="#6C553D"
-            fillOpacity="0.65"
-            stroke="#463829"
-            strokeWidth="2"
-            strokeDasharray="6 4"
-          />
-          <text
-            x="764"
-            y="333"
-            textAnchor="middle"
-            fontSize="24"
-            fontWeight="700"
-            fill="#C96B59"
-          >
-            ✕
-          </text>
-
           {/* Dashed Influence Lines */}
           <line
             x1="120"
@@ -393,15 +369,6 @@ export function DigesterSceneSvg({
             y1="44"
             x2="650"
             y2="145"
-            stroke="#EA8F7F"
-            strokeWidth="2"
-            strokeDasharray="6 6"
-          />
-          <line
-            x1="764"
-            y1="196"
-            x2="764"
-            y2="294"
             stroke="#EA8F7F"
             strokeWidth="2"
             strokeDasharray="6 6"
@@ -522,27 +489,6 @@ export function DigesterSceneSvg({
             </text>
           </g>
 
-          {/* LPG and firewood */}
-          <g transform={isKn ? 'translate(636, 184)' : 'translate(658, 184)'}>
-            <rect
-              width={isKn ? 204 : 162}
-              height="30"
-              rx="15"
-              fill="#F5F7F4"
-              stroke="#D8DFD6"
-            />
-            <circle cx="16" cy="15" r="5" fill="#3B74B8" />
-            <text
-              x="29"
-              y="19.5"
-              fontSize="13"
-              fontWeight="600"
-              fill="#18201B"
-            >
-              {t.sceneLabels.lpgFirewood}
-            </text>
-          </g>
-
           {/* BIOGUARD node */}
           <g transform="translate(558, 344)">
             <rect
@@ -561,32 +507,6 @@ export function DigesterSceneSvg({
               fill="#18201B"
             >
               {t.sceneLabels.bioguardNode}
-            </text>
-          </g>
-
-          {/* Abandoned plants */}
-          <g transform={isKn ? 'translate(632, 386)' : 'translate(662, 386)'}>
-            <rect
-              width={isKn ? 212 : 178}
-              height="30"
-              rx="15"
-              fill="#F5F7F4"
-              stroke="#D8DFD6"
-            />
-            <circle
-              cx="16"
-              cy="15"
-              r="5"
-              fill={isAction ? '#D95B43' : '#53B883'}
-            />
-            <text
-              x="29"
-              y="19.5"
-              fontSize="13"
-              fontWeight="600"
-              fill="#18201B"
-            >
-              {t.sceneLabels.abandonedPlants}
             </text>
           </g>
         </svg>
