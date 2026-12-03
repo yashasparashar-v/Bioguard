@@ -14,7 +14,6 @@ import type {
   DemoScenarioId,
   EventLogItem,
   Language,
-  LiveHardwareReading,
   PhCheck,
   PressureReading,
   RuleThresholds,
@@ -22,7 +21,11 @@ import type {
   TechnicianState,
   TemperatureProbe,
 } from '../types/bioguard'
-import { readLiveHardwareReading } from '../data/hardwareAdapter'
+import {
+  DIRECT_ESP32_URL,
+  ESP32_HOST_LABEL,
+  type TelemetryReading,
+} from '../data/hardwareAdapter'
 import { DEMO_SCENARIOS, SCENARIO_ORDER } from '../data/scenarios'
 import {
   DEFAULT_THRESHOLDS,
@@ -34,6 +37,12 @@ import { DigesterSceneSvg } from './DigesterSceneSvg'
 
 interface DashboardSectionProps {
   language: Language
+  liveHardwareMode: boolean
+  liveReading: TelemetryReading | null
+  esp32Url?: string
+  onChangeEsp32Url?: (url: string) => void
+  onToggleLiveHardware: () => void
+  onExitLiveHardware: () => void
 }
 
 function toLocalDateTimeInputValue(date = new Date()): string {
@@ -70,17 +79,20 @@ function thresholdsToDrafts(t: RuleThresholds): ThresholdDrafts {
   }
 }
 
-export function DashboardSection({ language }: DashboardSectionProps) {
+export function DashboardSection({
+  language,
+  liveHardwareMode,
+  liveReading,
+  esp32Url = DIRECT_ESP32_URL,
+  onChangeEsp32Url,
+  onToggleLiveHardware,
+  onExitLiveHardware,
+}: DashboardSectionProps) {
   const t = TRANSLATIONS[language].demo
   const td = TRANSLATIONS[language].technicianDrawer
 
   // Default to 'recovery' ("Action needed") to match the reference design out-of-the-box
   const [scenarioId, setScenarioId] = useState<DemoScenarioId>('recovery')
-  const [liveHardwareMode, setLiveHardwareMode] = useState(false)
-  const [liveReading, setLiveReading] = useState<LiveHardwareReading | null>(
-    null,
-  )
-  const liveStepRef = useRef(0)
   const previousLiveStateRef = useRef<TechnicianState | null>(null)
   const [thresholds, setThresholds] =
     useState<RuleThresholds>(DEFAULT_THRESHOLDS)
@@ -89,12 +101,16 @@ export function DashboardSection({ language }: DashboardSectionProps) {
   )
   const baseScenario = DEMO_SCENARIOS[scenarioId]
 
-  const [flameStatus, setFlameStatus] = useState(baseScenario.flameStatus)
+  const [flameStatus, setFlameStatus] = useState(
+    liveHardwareMode ? 'Good' : baseScenario.flameStatus,
+  )
   const [flameWeakHoursAgo, setFlameWeakHoursAgo] = useState(
-    baseScenario.flameWeakHoursAgo,
+    liveHardwareMode ? null : baseScenario.flameWeakHoursAgo,
   )
   const [phCheck, setPhCheck] = useState<PhCheck>(baseScenario.phCheck)
-  const [events, setEvents] = useState<EventLogItem[]>(baseScenario.events)
+  const [events, setEvents] = useState<EventLogItem[]>(
+    liveHardwareMode ? [] : baseScenario.events,
+  )
   const [stoveSession, setStoveSession] = useState<StoveSession>({
     active: false,
     startedAt: null,
@@ -135,8 +151,7 @@ export function DashboardSection({ language }: DashboardSectionProps) {
   const applyScenario = (id: DemoScenarioId) => {
     stopAudio()
     const next = DEMO_SCENARIOS[id]
-    setLiveHardwareMode(false)
-    setLiveReading(null)
+    onExitLiveHardware()
     previousLiveStateRef.current = null
     setScenarioId(id)
     setFlameStatus(next.flameStatus)
@@ -159,9 +174,8 @@ export function DashboardSection({ language }: DashboardSectionProps) {
       return
     }
     stopAudio()
-    liveStepRef.current = 0
     previousLiveStateRef.current = null
-    setLiveHardwareMode(true)
+    onToggleLiveHardware()
     setFlameStatus('Good')
     setFlameWeakHoursAgo(null)
     setStoveSession({ active: false, startedAt: null, expiresAt: null })
@@ -171,54 +185,36 @@ export function DashboardSection({ language }: DashboardSectionProps) {
   }
 
   useEffect(() => {
-    if (!liveHardwareMode) return
-    let cancelled = false
+    if (!liveHardwareMode || !liveReading) return
 
-    const poll = async () => {
-      const reading = await readLiveHardwareReading(liveStepRef.current)
-      if (cancelled) return
-      liveStepRef.current += 1
-      setLiveReading(reading)
+    const nextEval = evaluateLiveHardwareReading({
+      reading: liveReading,
+      previousState: previousLiveStateRef.current,
+      stoveSession,
+      phCheck: phCheck.isDemoSample ? undefined : phCheck,
+      thresholds,
+    })
 
-      const nextEval = evaluateLiveHardwareReading({
-        reading,
-        previousState: previousLiveStateRef.current,
-        stoveSession,
-        phCheck,
-        thresholds,
-      })
-
-      if (previousLiveStateRef.current !== nextEval.technicianState) {
-        const prevLabel = previousLiveStateRef.current
-        previousLiveStateRef.current = nextEval.technicianState
-        const sourceTag =
-          reading.source === 'hardware' ? 'ESP32' : 'Simulator'
-        setEvents((prev) => [
-          ...prev,
-          {
-            id: `live-${Date.now()}-${liveStepRef.current}`,
-            timestamp: reading.timestamp,
-            type: 'state_changed',
-            titleEn: `${reading.timestamp} ${prevLabel ? `${prevLabel} → ` : ''}${nextEval.technicianState} (${reading.slurryTempC.toFixed(1)}°C, ${reading.gasPressure})`,
-            titleKn: `${reading.timestamp} ${nextEval.statusHeadlineKn} (${reading.slurryTempC.toFixed(1)}°C, ${reading.gasPressure})`,
-            detailEn: `${sourceTag}: ${nextEval.whyEn}`,
-            detailKn: `${sourceTag}: ${nextEval.whyKn}`,
-            source: 'engine',
-          },
-        ])
-      }
+    if (previousLiveStateRef.current !== nextEval.technicianState) {
+      const prevLabel = previousLiveStateRef.current
+      previousLiveStateRef.current = nextEval.technicianState
+      const sourceTag =
+        liveReading.source === 'hardware' ? 'ESP32' : 'Simulator'
+      setEvents((prev) => [
+        ...prev,
+        {
+          id: `live-${liveReading.receivedAtMs}`,
+          timestamp: liveReading.timestamp,
+          type: 'state_changed',
+          titleEn: `${liveReading.timestamp} ${prevLabel ? `${prevLabel} → ` : ''}${nextEval.technicianState} (${liveReading.slurryTempC.toFixed(1)}°C, ${liveReading.gasPressure})`,
+          titleKn: `${liveReading.timestamp} ${nextEval.statusHeadlineKn} (${liveReading.slurryTempC.toFixed(1)}°C, ${liveReading.gasPressure})`,
+          detailEn: `${sourceTag}: ${nextEval.whyEn}`,
+          detailKn: `${sourceTag}: ${nextEval.whyKn}`,
+          source: 'engine',
+        },
+      ])
     }
-
-    void poll()
-    const timer = window.setInterval(() => {
-      void poll()
-    }, 4000)
-
-    return () => {
-      cancelled = true
-      window.clearInterval(timer)
-    }
-  }, [liveHardwareMode, stoveSession, phCheck, thresholds])
+  }, [liveHardwareMode, liveReading, stoveSession, phCheck, thresholds])
 
   useEffect(() => {
     if (!stoveSession.active || !stoveSession.expiresAt) {
@@ -283,7 +279,7 @@ export function DashboardSection({ language }: DashboardSectionProps) {
         reading: liveReading,
         previousState: previousLiveStateRef.current,
         stoveSession,
-        phCheck,
+        phCheck: phCheck.isDemoSample ? undefined : phCheck,
         thresholds,
       })
     }
@@ -677,32 +673,56 @@ export function DashboardSection({ language }: DashboardSectionProps) {
           </div>
 
           {liveHardwareMode && (
-            <span
-              role="status"
-              className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium ${
-                liveReading?.source === 'hardware'
-                  ? 'border-[#2E8B63]/25 bg-[#2E8B63]/10 text-[#1E6B4B]'
-                  : liveReading?.source === 'simulator'
-                    ? 'border-[#E5A922]/35 bg-[#E5A922]/12 text-[#8C6104]'
-                    : 'border-stone-200/80 bg-white text-[#5C665E]'
-              }`}
-            >
+            <div className="flex flex-wrap items-center gap-2">
               <span
-                className={`h-1.5 w-1.5 rounded-full ${
+                role="status"
+                className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium ${
                   liveReading?.source === 'hardware'
-                    ? 'bg-[#2E8B63]'
+                    ? 'border-[#2E8B63]/25 bg-[#2E8B63]/10 text-[#1E6B4B]'
                     : liveReading?.source === 'simulator'
-                      ? 'bg-[#E5A922]'
-                      : 'bg-stone-400'
+                      ? 'border-[#E5A922]/35 bg-[#E5A922]/12 text-[#8C6104]'
+                      : 'border-stone-200/80 bg-white text-[#5C665E]'
                 }`}
-                aria-hidden="true"
-              />
-              {liveReading?.source === 'hardware'
-                ? t.currentReadings.liveEsp32
-                : liveReading?.source === 'simulator'
-                  ? t.currentReadings.liveSimulator
-                  : t.currentReadings.liveConnecting}
-            </span>
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    liveReading?.source === 'hardware'
+                      ? 'bg-[#2E8B63]'
+                      : liveReading?.source === 'simulator'
+                        ? 'bg-[#E5A922]'
+                        : 'bg-stone-400'
+                  }`}
+                  aria-hidden="true"
+                />
+                {liveReading?.source === 'hardware'
+                  ? language === 'en'
+                    ? `ESP32 Live Connected (${liveReading.endpointLabel || ESP32_HOST_LABEL})`
+                    : `ESP32 ನೇರ ಸಂಪರ್ಕ (${liveReading.endpointLabel || ESP32_HOST_LABEL})`
+                  : liveReading?.source === 'simulator'
+                    ? language === 'en'
+                      ? `${liveReading.endpointLabel || ESP32_HOST_LABEL} offline · Simulated data`
+                      : `${liveReading.endpointLabel || ESP32_HOST_LABEL} ಆಫ್‌ಲೈನ್ · ಸಿಮ್ಯುಲೇಟರ್ ದತ್ತಾಂಶ`
+                    : language === 'en'
+                      ? `Connecting to ${ESP32_HOST_LABEL}…`
+                      : `${ESP32_HOST_LABEL} ಸಂಪರ್ಕಿಸಲಾಗುತ್ತಿದೆ…`}
+              </span>
+
+              {onChangeEsp32Url && (
+                <label className="inline-flex items-center gap-1.5 rounded-full border border-stone-200/80 bg-white px-3 py-1 text-xs text-[#5C665E]">
+                  <span className="text-[11px] font-medium">
+                    {language === 'en' ? 'URL:' : 'URL:'}
+                  </span>
+                  <input
+                    type="text"
+                    value={esp32Url}
+                    onChange={(e) => onChangeEsp32Url(e.target.value)}
+                    placeholder={DIRECT_ESP32_URL}
+                    aria-label="ESP32 endpoint URL override"
+                    className="w-40 bg-transparent font-mono text-xs text-[#18201B] focus:outline-none sm:w-52"
+                  />
+                </label>
+              )}
+            </div>
           )}
         </div>
 

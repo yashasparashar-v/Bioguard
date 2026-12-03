@@ -1,3 +1,4 @@
+import type { TelemetryReading } from '../data/hardwareAdapter'
 import type {
   FarmerStatus,
   FiredSignal,
@@ -837,4 +838,158 @@ export function runRuleEngineValidationSuite(): {
     repeatabilityNote:
       'Deterministic rule engine: identical inputs yield identical outputs (100% software repeatability across runs; physical digester trials pending).',
   }
+}
+
+export type AnomalyFaultCode =
+  | 'SENSOR_FAULT'
+  | 'RAPID_TEMP_DROP'
+  | 'GAS_LEAK_OR_SPIKE'
+  | 'CONTRADICTORY_STATE'
+
+export interface DetectedAnomaly {
+  code: AnomalyFaultCode
+  severity: 'warning' | 'critical'
+  titleEn: string
+  titleKn: string
+  detailEn: string
+  detailKn: string
+  actionEn: string
+  actionKn: string
+}
+
+export interface AnomalyIncident {
+  id: string
+  timestamp: string
+  code: AnomalyFaultCode
+  severity: 'warning' | 'critical'
+  sensorSnapshot: string
+  actionEn: string
+  actionKn: string
+}
+
+/**
+ * Flags only genuine anomalies / weird situations across ESP32 telemetry:
+ * SENSOR_FAULT, RAPID_TEMP_DROP, GAS_LEAK_OR_SPIKE, and CONTRADICTORY_STATE.
+ */
+export function detectWeirdSituations(input: {
+  current: TelemetryReading
+  previous: TelemetryReading | null
+}): DetectedAnomaly[] {
+  const { current, previous } = input
+  const anomalies: DetectedAnomaly[] = []
+
+  const isTempFault =
+    current.rawSlurryTempC < -10 || current.rawSlurryTempC > 85
+  const isMqFault = current.rawMqAdc <= 0 || current.rawMqAdc >= 4095
+
+  if (isTempFault || isMqFault) {
+    const partsEn: string[] = []
+    const partsKn: string[] = []
+    if (isTempFault) {
+      partsEn.push(`Temp probe out of range (${current.rawSlurryTempC.toFixed(1)}°C)`)
+      partsKn.push(`ಉಷ್ಣಾಂಶ ಪ್ರೋಬ್ ಮಿತಿ ಮೀರಿದೆ (${current.rawSlurryTempC.toFixed(1)}°C)`)
+    }
+    if (isMqFault) {
+      partsEn.push(`MQ ADC stuck at ${current.rawMqAdc}`)
+      partsKn.push(`MQ ADC ಮೌಲ್ಯ ${current.rawMqAdc} ನಲ್ಲಿ ನಿಂತಿದೆ`)
+    }
+    anomalies.push({
+      code: 'SENSOR_FAULT',
+      severity: 'critical',
+      titleEn: 'Sensor Fault Detected',
+      titleKn: 'ಸೆನ್ಸರ್ ದೋಷ ಕಂಡುಬಂದಿದೆ',
+      detailEn: partsEn.join('; '),
+      detailKn: partsKn.join('; '),
+      actionEn:
+        'Check DS18B20 probe connector/pull-up resistor and inspect MQ sensor ADC wiring (0 or 4095 rail fault).',
+      actionKn:
+        'DS18B20 ಉಷ್ಣಾಂಶ ಪ್ರೋಬ್ ಕನೆಕ್ಟರ್ ಮತ್ತು MQ ಸೆನ್ಸರ್ ADC ವೈರಿಂಗ್ ಪರಿಶೀಲಿಸಿ.',
+    })
+  }
+
+  if (!isTempFault) {
+    const windowDrop = Number(
+      (current.previousSlurryTempC - current.rawSlurryTempC).toFixed(1),
+    )
+    const elapsedMin = previous
+      ? Math.max(0.1, (current.receivedAtMs - previous.receivedAtMs) / 60000)
+      : current.sampleMinutes
+    const prevNotFault =
+      previous !== null &&
+      previous.rawSlurryTempC >= -10 &&
+      previous.rawSlurryTempC <= 85
+    const pollDrop = prevNotFault
+      ? Number((previous.rawSlurryTempC - current.rawSlurryTempC).toFixed(1))
+      : 0
+
+    const rapidFromWindow = current.sampleMinutes <= 30 && windowDrop > 1.5
+    const rapidFromPrevPoll = elapsedMin <= 30 && pollDrop > 1.5
+
+    if (rapidFromWindow || rapidFromPrevPoll) {
+      const dropVal = Math.max(
+        rapidFromWindow ? windowDrop : 0,
+        rapidFromPrevPoll ? pollDrop : 0,
+      )
+      anomalies.push({
+        code: 'RAPID_TEMP_DROP',
+        severity: dropVal > 2.5 ? 'critical' : 'warning',
+        titleEn: `Rapid Temperature Drop (-${dropVal.toFixed(1)}°C ≤30m)`,
+        titleKn: `ವೇಗದ ಉಷ್ಣಾಂಶ ಇಳಿಕೆ (-${dropVal.toFixed(1)}°C ≤30 ನಿಮಿಷ)`,
+        detailEn: `Slurry temperature fell ${dropVal.toFixed(1)}°C within 30 minutes (now ${current.slurryTempC.toFixed(1)}°C).`,
+        detailKn: `30 ನಿಮಿಷಗಳಲ್ಲಿ ಸ್ಲರಿ ಉಷ್ಣಾಂಶ ${dropVal.toFixed(1)}°C ಇಳಿದಿದೆ (ಪ್ರಸ್ತುತ ${current.slurryTempC.toFixed(1)}°C).`,
+        actionEn:
+          'Inspect for cold-water shock feeding or dome insulation breach; switch to solar-warmed mixing water.',
+        actionKn:
+          'ತಣ್ಣೀರು ಮಿಶ್ರಣ ಅಥವಾ ಡೋಮ್ ಹೊದಿಕೆ ಹಾನಿ ಪರಿಶೀಲಿಸಿ; ಸೌರ-ಬೆಚ್ಚಗಿನ ನೀರು ಬಳಸಿ.',
+      })
+    }
+  }
+
+  if (!isMqFault) {
+    const tankDrop = previous
+      ? previous.rawGasTankLevelPct - current.rawGasTankLevelPct
+      : 0
+    const rapidWarmLoss = current.rawSlurryTempC >= 28 && tankDrop > 15
+    const mqDangerousSpike = current.rawMqAdc >= 3600 && current.rawMqAdc < 4095
+
+    if (rapidWarmLoss || mqDangerousSpike) {
+      anomalies.push({
+        code: 'GAS_LEAK_OR_SPIKE',
+        severity: 'critical',
+        titleEn: mqDangerousSpike
+          ? `MQ Gas Spike (ADC ${current.rawMqAdc})`
+          : `Rapid Gas Loss (-${tankDrop.toFixed(0)}% at ${current.slurryTempC.toFixed(1)}°C)`,
+        titleKn: mqDangerousSpike
+          ? `ತೀವ್ರ ಅನಿಲ ಏರಿಕೆ (ADC ${current.rawMqAdc})`
+          : `ವೇಗದ ಅನಿಲ ನಷ್ಟ (-${tankDrop.toFixed(0)}% @ ${current.slurryTempC.toFixed(1)}°C)`,
+        detailEn: mqDangerousSpike
+          ? `MQ ADC spiked to ${current.rawMqAdc}/4095, indicating possible biogas accumulation or leak near node.`
+          : `Gas tank dropped ${tankDrop.toFixed(0)}% rapidly while slurry remained warm (${current.slurryTempC.toFixed(1)}°C).`,
+        detailKn: mqDangerousSpike
+          ? `MQ ADC ${current.rawMqAdc}/4095 ತಲುಪಿದ್ದು ಅನಿಲ ಸೋರಿಕೆ ಸೂಚಿಸುತ್ತಿದೆ.`
+          : `ಸ್ಲರಿ ಬೆಚ್ಚಗಿದ್ದರೂ (${current.slurryTempC.toFixed(1)}°C) ಟ್ಯಾಂಕ್ ಮಟ್ಟ ${tankDrop.toFixed(0)}% ಕುಸಿದಿದೆ.`,
+        actionEn:
+          'Close main outlet valve, soap-test all PVC joints/hose clamps for leaks, and ventilate the enclosure.',
+        actionKn:
+          'ಮುಖ್ಯ ವಾಲ್ವ್ ಮುಚ್ಚಿ, ಪೈಪ್ ಜಾಯಿಂಟ್‌ಗಳಲ್ಲಿ ಸೋರಿಕೆ ಪರೀಕ್ಷಿಸಿ ಮತ್ತು ಗಾಳಿಯಾಡುವಂತೆ ಮಾಡಿ.',
+      })
+    }
+  }
+
+  if (current.gasTankLevelPct > 85 && current.gasPressure === 'LOW') {
+    anomalies.push({
+      code: 'CONTRADICTORY_STATE',
+      severity: 'warning',
+      titleEn: 'Contradictory State: High Tank / Low Outlet Pressure',
+      titleKn: 'ವಿರುದ್ಧ ಸ್ಥಿತಿ: ಟ್ಯಾಂಕ್ ತುಂಬಿದೆ ಆದರೆ ಒತ್ತಡ ಕಡಿಮೆ',
+      detailEn: `Tank level is ${current.gasTankLevelPct}% (> 85%) while outlet pressure reads LOW (${current.pressureKpa.toFixed(2)} kPa).`,
+      detailKn: `ಟ್ಯಾಂಕ್ ${current.gasTankLevelPct}% (> 85%) ತುಂಬಿದ್ದರೂ ಔಟ್‌ಲೆಟ್ ಒತ್ತಡ ಕಡಿಮೆ ಇದೆ (${current.pressureKpa.toFixed(2)} kPa).`,
+      actionEn:
+        'Drain the condensate water trap and check for a closed or obstructed outlet gas valve.',
+      actionKn:
+        'ವಾಟರ್ ಟ್ರ್ಯಾಪ್‌ನಲ್ಲಿರುವ ನೀರನ್ನು ಖಾಲಿ ಮಾಡಿ ಮತ್ತು ಔಟ್‌ಲೆಟ್ ವಾಲ್ವ್ ತೆರೆದಿದೆಯೇ ಪರಿಶೀಲಿಸಿ.',
+    })
+  }
+
+  return anomalies
 }

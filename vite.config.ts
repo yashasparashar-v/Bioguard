@@ -4,6 +4,46 @@ import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  server: {
+    proxy: {
+      '/esp32': {
+        target: 'http://10.85.209.175',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/esp32/, ''),
+        bypass(req, _res, options) {
+          const headerOrigin = req.headers['x-esp32-origin']
+          const origin = Array.isArray(headerOrigin)
+            ? headerOrigin[0]
+            : headerOrigin
+          if (origin && /^https?:\/\/[^/\s]+$/i.test(origin.trim())) {
+            options.target = origin.trim()
+          } else {
+            options.target = 'http://10.85.209.175'
+          }
+        },
+      },
+    },
+  },
+  preview: {
+    proxy: {
+      '/esp32': {
+        target: 'http://10.85.209.175',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/esp32/, ''),
+        bypass(req, _res, options) {
+          const headerOrigin = req.headers['x-esp32-origin']
+          const origin = Array.isArray(headerOrigin)
+            ? headerOrigin[0]
+            : headerOrigin
+          if (origin && /^https?:\/\/[^/\s]+$/i.test(origin.trim())) {
+            options.target = origin.trim()
+          } else {
+            options.target = 'http://10.85.209.175'
+          }
+        },
+      },
+    },
+  },
   build: {
     rollupOptions: {
       output: {

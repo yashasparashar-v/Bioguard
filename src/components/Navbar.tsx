@@ -1,12 +1,21 @@
 import type { Language } from '../types/bioguard'
 import { TRANSLATIONS } from '../i18n/translations'
 
+export type DashboardView = 'farmer' | 'technician'
+
 interface NavbarProps {
   language: Language
   onToggleLanguage: (lang: Language) => void
+  activeView: DashboardView
+  onChangeView: (view: DashboardView) => void
 }
 
-export function Navbar({ language, onToggleLanguage }: NavbarProps) {
+export function Navbar({
+  language,
+  onToggleLanguage,
+  activeView,
+  onChangeView,
+}: NavbarProps) {
   const t = TRANSLATIONS[language].nav
 
   return (
@@ -20,9 +29,42 @@ export function Navbar({ language, onToggleLanguage }: NavbarProps) {
         </a>
 
         <nav
-          className="flex items-center"
+          className="flex items-center gap-2.5 sm:gap-3"
           aria-label="Primary navigation"
         >
+          <div
+            className="inline-flex items-center rounded-full bg-stone-200/70 p-1"
+            role="tablist"
+            aria-label={language === 'en' ? 'Dashboard view' : 'ಡ್ಯಾಶ್‌ಬೋರ್ಡ್ ನೋಟ'}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeView === 'farmer'}
+              onClick={() => onChangeView('farmer')}
+              className={`min-h-[28px] rounded-full px-3 text-xs font-medium transition-all duration-200 ${
+                activeView === 'farmer'
+                  ? 'bg-white text-[#18201B] shadow-sm'
+                  : 'text-[#5C665E] hover:text-[#18201B]'
+              }`}
+            >
+              {language === 'en' ? 'Farmer' : 'ರೈತರು'}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeView === 'technician'}
+              onClick={() => onChangeView('technician')}
+              className={`min-h-[28px] rounded-full px-3 text-xs font-medium transition-all duration-200 ${
+                activeView === 'technician'
+                  ? 'bg-white text-[#18201B] shadow-sm'
+                  : 'text-[#5C665E] hover:text-[#18201B]'
+              }`}
+            >
+              {language === 'en' ? 'Technician' : 'ತಂತ್ರಜ್ಞರು'}
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => onToggleLanguage(language === 'en' ? 'kn' : 'en')}
