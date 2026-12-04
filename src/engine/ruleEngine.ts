@@ -69,11 +69,30 @@ export function mapTechnicianToFarmerStatus(
   }
 }
 
-export function evaluateDigesterState(input: EngineInput): RuleEngineEvaluation {
+export type LedColor = 'green' | 'yellow' | 'red'
+
+export type EvaluatedDigesterResult = RuleEngineEvaluation & {
+  ledColor: LedColor
+}
+
+export function mapFarmerStatusToLedColor(status: FarmerStatus): LedColor {
+  switch (status) {
+    case 'RED':
+      return 'red'
+    case 'YELLOW':
+      return 'yellow'
+    case 'GREEN':
+      return 'green'
+  }
+}
+
+export function evaluateDigesterState(
+  input: EngineInput,
+): EvaluatedDigesterResult {
   const {
     probes,
     pressure,
-    gasTankLevelPct,
+    gasTankLevelPct: _gasTankLevelPct,
     phCheck,
     flameStatus,
     flameWeakHoursAgo,
@@ -178,12 +197,9 @@ export function evaluateDigesterState(input: EngineInput): RuleEngineEvaluation 
     })
   }
 
-  // Evaluate Technician State according to rule hierarchy
-  // Red light ('Recovery' -> Technician Required) triggers ONLY on unrecoverable stall
+  // Red light ('Recovery' -> Technician Required) triggers on critical stall without tankLevel dependency
   const isUnrecoverableStall =
-    slurryProbe.valueC < 21 &&
-    (isPressureFalling || isPhOutOfBand) &&
-    (gasTankLevelPct === undefined || gasTankLevelPct < 15)
+    slurryProbe.valueC <= 25.0 && (isPressureFalling || isPhOutOfBand)
 
   let technicianState: TechnicianState = 'Healthy'
 
@@ -237,6 +253,7 @@ export function evaluateDigesterState(input: EngineInput): RuleEngineEvaluation 
   return {
     technicianState,
     farmerStatus,
+    ledColor: mapFarmerStatusToLedColor(farmerStatus),
     firedSignals,
     pressureSuppressed,
     gasAvailability,
@@ -256,7 +273,7 @@ export interface LiveHardwareEngineInput {
 
 export function evaluateLiveHardwareReading(
   input: LiveHardwareEngineInput,
-): RuleEngineEvaluation {
+): EvaluatedDigesterResult {
   const {
     reading,
     previousState,
@@ -289,48 +306,57 @@ export function evaluateLiveHardwareReading(
     'rawMqAdc' in reading && typeof reading.rawMqAdc === 'number'
       ? reading.rawMqAdc
       : undefined
+  const isTempNull =
+    'isTemperatureNull' in reading && reading.isTemperatureNull === true
+  const systemStatus =
+    'systemStatus' in reading ? reading.systemStatus : undefined
+
   const isSensorInvalid =
+    isTempNull ||
     !Number.isFinite(rawTemp) ||
     rawTemp < -10 ||
     rawTemp > 85 ||
     (rawMq !== undefined && (rawMq <= 0 || rawMq >= 4095))
 
-  // Red (Action needed): Only when temp < 22°C AND pressure is LOW, or sensor data is invalid/disconnected.
-  // Hypothetical tank % never triggers a false Red alert on its own.
-  const isActionRed = isSensorInvalid || (slurryTempC < 22 && effectivePressure === 'LOW')
-  const isColdSlurry = slurryTempC >= 22 && slurryTempC < 28
-  const isCoolBelow22WithOkPressure = slurryTempC < 22 && effectivePressure === 'OK'
-  const isHighTemp = slurryTempC > 35
+  // Fallback thresholds when system_status is absent:
+  // RED: temp === null || temp <= 25.0 (or sensor fault)
+  // YELLOW: (temp > 25.0 && temp <= 27.0) || (temp > 27.0 && (gasPressure < 1.20 || temp > 35.0))
+  // GREEN: temp > 27.0 && temp <= 35.0 && gasPressure >= 1.20
+  const isActionRed =
+    systemStatus === 'ACTION_NEEDED' ||
+    (systemStatus === undefined && (isSensorInvalid || slurryTempC <= 25.0))
+  const isColdSlurry = slurryTempC > 25.0 && slurryTempC <= 27.0
+  const isHighTemp = slurryTempC > 35.0
 
   const firedSignals: FiredSignal[] = []
 
   if (isSensorInvalid) {
     firedSignals.push({
       code: 'low_temp',
-      labelEn: `Sensor fault or disconnected (${Number.isFinite(rawTemp) ? `${rawTemp.toFixed(1)}°C` : 'NaN'})`,
+      labelEn: `Sensor fault or disconnected (${isTempNull ? 'null' : Number.isFinite(rawTemp) ? `${rawTemp.toFixed(1)}°C` : 'NaN'})`,
       labelKn: `ಸೆನ್ಸರ್ ದೋಷ ಅಥವಾ ಸಂಪರ್ಕ ಕಡಿತಗೊಂಡಿದೆ`,
-      detailEn: `Incoming live sensor values are out of valid physical bounds.`,
+      detailEn: `Incoming live sensor values are null or out of valid physical bounds.`,
       detailKn: `ಲೈವ್ ಸೆನ್ಸರ್ ಮೌಲ್ಯಗಳು ಮಾನ್ಯ ಮಿತಿಯ ಹೊರಗಿವೆ.`,
       severity: 'critical',
     })
-  } else if (slurryTempC < 22 && effectivePressure === 'LOW') {
+  } else if (slurryTempC <= 25.0 || systemStatus === 'ACTION_NEEDED') {
     firedSignals.push({
       code: 'low_temp',
-      labelEn: `Critical digester stall (${slurryTempC.toFixed(1)}°C, pressure LOW)`,
-      labelKn: `ತೀವ್ರ ಸ್ಥಗಿತಗೊಂಡ ಸ್ಥಿತಿ (${slurryTempC.toFixed(1)}°C, ಒತ್ತಡ ಕಡಿಮೆ)`,
-      detailEn: `Slurry temperature dropped below 22°C (${slurryTempC.toFixed(1)}°C) with LOW gas pressure (${reading.pressureKpa.toFixed(2)} kPa).`,
-      detailKn: `ಸ್ಲರಿ ಉಷ್ಣಾಂಶ 22°C ಗಿಂತ ಕಡಿಮೆಯಾಗಿದೆ (${slurryTempC.toFixed(1)}°C) ಹಾಗೂ ಗ್ಯಾಸ್ ಒತ್ತಡ ಕಡಿಮೆ ಇದೆ.`,
+      labelEn: `Critical low temperature (${slurryTempC.toFixed(1)}°C ≤ 25.0°C)`,
+      labelKn: `ತೀವ್ರ ಕಡಿಮೆ ಉಷ್ಣಾಂಶ (${slurryTempC.toFixed(1)}°C ≤ 25.0°C)`,
+      detailEn: `Slurry temperature is ${slurryTempC.toFixed(1)}°C (critical threshold ≤ 25.0°C).`,
+      detailKn: `ಸ್ಲರಿ ಉಷ್ಣಾಂಶ ${slurryTempC.toFixed(1)}°C (≤ 25.0°C) ಕ್ಕೆ ಇಳಿದಿದೆ.`,
       severity: 'critical',
     })
-  } else if (isColdSlurry || isCoolBelow22WithOkPressure || isHighTemp || isRapidTempDrop) {
+  } else if (isColdSlurry || isHighTemp || isRapidTempDrop) {
     firedSignals.push({
       code: 'temp_falling',
-      labelEn: isColdSlurry || isCoolBelow22WithOkPressure
-        ? `Cold slurry temperature (${slurryTempC.toFixed(1)}°C)`
+      labelEn: isColdSlurry
+        ? `Cool slurry temperature (${slurryTempC.toFixed(1)}°C)`
         : isHighTemp
           ? `High slurry temperature (${slurryTempC.toFixed(1)}°C)`
           : `Temperature falling (-${tempDropAmount.toFixed(1)}°C)`,
-      labelKn: isColdSlurry || isCoolBelow22WithOkPressure
+      labelKn: isColdSlurry
         ? `ತಂಪಾದ ಸ್ಲರಿ ಉಷ್ಣಾಂಶ (${slurryTempC.toFixed(1)}°C)`
         : isHighTemp
           ? `ಹೆಚ್ಚಿನ ಸ್ಲರಿ ಉಷ್ಣಾಂಶ (${slurryTempC.toFixed(1)}°C)`
@@ -341,14 +367,14 @@ export function evaluateLiveHardwareReading(
     })
   }
 
-  if (effectivePressure === 'LOW') {
+  if (effectivePressure === 'LOW' && systemStatus !== 'NORMAL') {
     firedSignals.push({
       code: 'pressure_falling',
       labelEn: `Gas pressure LOW (${reading.pressureKpa.toFixed(2)} kPa)`,
       labelKn: `ಗ್ಯಾಸ್ ಒತ್ತಡ ಕಡಿಮೆ (${reading.pressureKpa.toFixed(2)} kPa)`,
       detailEn: `Gas pressure is ${reading.pressureKpa.toFixed(2)} kPa (< 1.20 kPa threshold).`,
       detailKn: `ಗ್ಯಾಸ್ ಒತ್ತಡ 1.20 kPa ಗಿಂತ ಕಡಿಮೆಯಾಗಿದೆ.`,
-      severity: slurryTempC < 22 ? 'critical' : 'warning',
+      severity: slurryTempC <= 25.0 ? 'critical' : 'warning',
     })
   }
 
@@ -372,16 +398,18 @@ export function evaluateLiveHardwareReading(
     previousState === 'Recovery'
 
   let technicianState: TechnicianState = 'Healthy'
-  if (isActionRed) {
+  if (systemStatus === 'NORMAL') {
+    technicianState = 'Healthy'
+  } else if (systemStatus === 'ACTION_NEEDED' || isActionRed) {
     technicianState = 'Recovery'
-  } else if (effectivePressure === 'LOW' && slurryTempC >= 28) {
+  } else if (systemStatus === 'CHECK_ADJUST') {
+    technicianState =
+      effectivePressure === 'LOW' && slurryTempC > 27.0
+        ? 'Investigate'
+        : 'Watch'
+  } else if (effectivePressure === 'LOW' && slurryTempC > 27.0) {
     technicianState = 'Investigate'
-  } else if (
-    isColdSlurry ||
-    isCoolBelow22WithOkPressure ||
-    isHighTemp ||
-    isRapidTempDrop
-  ) {
+  } else if (isColdSlurry || isHighTemp || isRapidTempDrop) {
     technicianState = 'Watch'
   } else if (isPhOutOfBand) {
     technicianState = 'Investigate'
@@ -389,8 +417,8 @@ export function evaluateLiveHardwareReading(
     wasWarningOrCritical &&
     tempTrend === 'up' &&
     effectivePressure === 'OK' &&
-    slurryTempC >= 28 &&
-    slurryTempC <= 35
+    slurryTempC > 27.0 &&
+    slurryTempC <= 35.0
   ) {
     technicianState = 'Recovery Verified'
   } else {
@@ -398,11 +426,14 @@ export function evaluateLiveHardwareReading(
   }
 
   const farmerStatus = mapTechnicianToFarmerStatus(technicianState)
+  const ledColor = mapFarmerStatusToLedColor(farmerStatus)
   const gasAvailability: 'GOOD' | 'LOW' | 'STOVE_USE' = pressureSuppressed
     ? 'STOVE_USE'
-    : effectivePressure === 'LOW'
-      ? 'LOW'
-      : 'GOOD'
+    : systemStatus === 'NORMAL'
+      ? 'GOOD'
+      : effectivePressure === 'LOW'
+        ? 'LOW'
+        : 'GOOD'
 
   const guidance = buildLiveGuidance({
     technicianState,
@@ -414,8 +445,11 @@ export function evaluateLiveHardwareReading(
   return {
     technicianState,
     farmerStatus,
+    ledColor,
     firedSignals:
-      technicianState === 'Recovery Verified' ? [] : firedSignals,
+      technicianState === 'Recovery Verified' || systemStatus === 'NORMAL'
+        ? []
+        : firedSignals,
     pressureSuppressed,
     gasAvailability,
     audioAssetPath: audioAssetPathForState(technicianState),

@@ -1,15 +1,5 @@
-import { useEffect } from 'react'
-import { Download } from 'lucide-react'
-import {
-  CartesianGrid,
-  Legend,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts'
+import { useEffect, useRef, useState } from 'react'
+import { Download, Send } from 'lucide-react'
 import type { Language, RuleEngineEvaluation } from '../types/bioguard'
 import {
   DIRECT_ESP32_URL,
@@ -20,11 +10,32 @@ import type {
   AnomalyIncident,
   DetectedAnomaly,
 } from '../engine/ruleEngine'
+import { sendTelegramAnalysis } from '../utils/telegramAlert'
 
 export interface TelemetryHistoryPoint {
   timeLabel: string
   slurryC: number
   gasTankPct: number
+}
+
+interface LiveChartSample {
+  id: number
+  timestamp: string
+  tempC: number
+  gasPct: number
+  mqRawAdc: number
+  source: 'hardware' | 'simulator'
+}
+
+const MAX_HISTORY_SAMPLES = 30
+
+function formatTimeWithSeconds(ms: number): string {
+  return new Date(ms).toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  })
 }
 
 interface TechnicianPageProps {
@@ -49,7 +60,7 @@ export function TechnicianPage({
   reading,
   evaluation,
   activeAnomalies,
-  telemetryHistory,
+  telemetryHistory: _externalTelemetryHistory,
   incidentLog,
   liveHardwareMode,
   onToggleLiveHardware,
@@ -58,6 +69,14 @@ export function TechnicianPage({
 }: TechnicianPageProps) {
   const isEn = language === 'en'
   const hasAnomaly = activeAnomalies.length > 0
+  const [liveHistory, setLiveHistory] = useState<LiveChartSample[]>([])
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null)
+  const [testAlertState, setTestAlertState] = useState<
+    'idle' | 'sending' | 'sent' | 'error'
+  >('idle')
+  const lastRecordedMsRef = useRef<number | null>(null)
+  const prevUrlRef = useRef<string>(esp32Url)
+  const testAlertTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
     clearStaleSavedEsp32Urls()
@@ -73,6 +92,46 @@ export function TechnicianPage({
     // Run once on mount to migrate any saved root URL to http://10.85.209.175/data
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // Clear history when the target URL changes
+  useEffect(() => {
+    if (prevUrlRef.current !== esp32Url) {
+      prevUrlRef.current = esp32Url
+      lastRecordedMsRef.current = null
+      setLiveHistory([])
+      setHoveredIdx(null)
+    }
+  }, [esp32Url])
+
+  // Rolling 30-sample live buffer: append on every poll, clear stale simulator samples on first live hardware packet
+  useEffect(() => {
+    if (!reading) return
+    if (lastRecordedMsRef.current === reading.receivedAtMs) return
+    lastRecordedMsRef.current = reading.receivedAtMs
+
+    const exactTemp = Number(reading.rawSlurryTempC.toFixed(1))
+    const exactGasPct =
+      reading.rawMqAdc > 0
+        ? Number(((reading.rawMqAdc / 4095) * 100).toFixed(1))
+        : reading.rawGasTankLevelPct
+
+    const nextSample: LiveChartSample = {
+      id: reading.receivedAtMs,
+      timestamp: formatTimeWithSeconds(reading.receivedAtMs),
+      tempC: exactTemp,
+      gasPct: exactGasPct,
+      mqRawAdc: reading.rawMqAdc,
+      source: reading.source,
+    }
+
+    setLiveHistory((prev) => {
+      const base =
+        reading.source === 'hardware'
+          ? prev.filter((item) => item.source === 'hardware')
+          : prev
+      return [...base.slice(-(MAX_HISTORY_SAMPLES - 1)), nextSample]
+    })
+  }, [reading])
   const hasCritical = activeAnomalies.some((a) => a.severity === 'critical')
 
   const isHardwareConnected = reading?.source === 'hardware'
@@ -105,6 +164,36 @@ export function TechnicianPage({
     a.click()
     document.body.removeChild(a)
     URL.revokeObjectURL(url)
+  }
+
+  const handleSendTestAlert = async () => {
+    if (testAlertState === 'sending') return
+    if (testAlertTimerRef.current !== null) {
+      window.clearTimeout(testAlertTimerRef.current)
+      testAlertTimerRef.current = null
+    }
+    setTestAlertState('sending')
+
+    const result = await sendTelegramAnalysis({
+      farmerStatus: evaluation?.farmerStatus ?? 'GREEN',
+      slurryTempC: reading ? reading.rawSlurryTempC : 0,
+      mqRawAdc: reading ? reading.rawMqAdc : 0,
+      gasTankLevelPct: reading ? reading.gasTankLevelPct : 0,
+      diagnosis:
+        evaluation?.whyEn ?? 'Manual technician Telegram connectivity test.',
+      recommendedAction:
+        evaluation?.actionEn ?? 'Continue normal monitoring.',
+      anomalies: activeAnomalies.map((a) => a.code),
+      source: reading?.source ?? 'simulator',
+      timestamp: reading?.timestamp,
+      isTest: true,
+    })
+
+    setTestAlertState(result.ok ? 'sent' : 'error')
+    testAlertTimerRef.current = window.setTimeout(() => {
+      setTestAlertState('idle')
+      testAlertTimerRef.current = null
+    }, 3500)
   }
 
   const max7219DotClass =
@@ -249,6 +338,36 @@ export function TechnicianPage({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleSendTestAlert}
+                disabled={testAlertState === 'sending'}
+                className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-stone-50 px-3 py-1.5 text-xs font-medium text-[#18201B] transition-colors hover:border-stone-300 disabled:opacity-60"
+              >
+                <Send className="h-3 w-3 text-[#227858]" aria-hidden="true" />
+                <span>
+                  {testAlertState === 'sending'
+                    ? isEn
+                      ? 'Sending…'
+                      : 'ಕಳುಹಿಸಲಾಗುತ್ತಿದೆ…'
+                    : isEn
+                      ? 'Send Test Alert'
+                      : 'ಪರೀಕ್ಷಾ ಎಚ್ಚರಿಕೆ ಕಳುಹಿಸಿ'}
+                </span>
+              </button>
+
+              {testAlertState === 'sent' && (
+                <span className="rounded-full bg-[#2E8B63]/12 px-2.5 py-1 text-xs font-semibold text-[#1E6B4B]">
+                  {isEn ? 'Sent!' : 'ಕಳುಹಿಸಲಾಗಿದೆ!'}
+                </span>
+              )}
+
+              {testAlertState === 'error' && (
+                <span className="rounded-full bg-[#D95B43]/12 px-2.5 py-1 text-xs font-semibold text-[#B8412B]">
+                  {isEn ? 'Failed' : 'ವಿಫಲವಾಗಿದೆ'}
+                </span>
+              )}
+
               <span
                 role="status"
                 className={`inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-semibold ${
@@ -461,75 +580,310 @@ export function TechnicianPage({
           </div>
         </div>
 
-        {/* Live Trend Chart (Recharts) */}
-        <div className="mt-6 rounded-2xl border border-stone-200/80 bg-white p-6 shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <p className="text-xs font-medium tracking-wider text-stone-400 uppercase">
-                {isEn ? 'Live Trend Chart' : 'ಲೈವ್ ಪ್ರವೃತ್ತಿ ಗ್ರಾಫ್'}
-              </p>
-              <h2 className="mt-1 text-sm font-semibold text-[#18201B]">
-                {isEn
-                  ? 'Slurry Temperature (°C) & Gas Tank Level (%)'
-                  : 'ಸ್ಲರಿ ಉಷ್ಣಾಂಶ (°C) ಮತ್ತು ಗ್ಯಾಸ್ ಟ್ಯಾಂಕ್ ಮಟ್ಟ (%)'}
-              </h2>
-            </div>
-            <span className="rounded-full border border-stone-200 bg-stone-50 px-3 py-1 text-xs font-medium text-[#5C665E]">
-              {telemetryHistory.length}{' '}
-              {isEn ? 'samples' : 'ಮಾದರಿಗಳು'}
-            </span>
-          </div>
+        {/* Live Trend Chart (Dynamic SVG Polyline) */}
+        {(() => {
+          const chartWidth = 720
+          const chartHeight = 230
+          const padLeft = 44
+          const padRight = 44
+          const padTop = 18
+          const padBottom = 30
+          const plotW = chartWidth - padLeft - padRight
+          const plotH = chartHeight - padTop - padBottom
 
-          <div className="mt-4 h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-              <LineChart
-                data={telemetryHistory}
-                margin={{ top: 8, right: 12, left: -12, bottom: 0 }}
-              >
-                <CartesianGrid stroke="#DDE2DA" strokeDasharray="3 3" />
-                <XAxis
-                  dataKey="timeLabel"
-                  tick={{ fontSize: 11, fill: '#5C665E' }}
-                />
-                <YAxis
-                  yAxisId="temp"
-                  domain={[0, 45]}
-                  unit="°C"
-                  tick={{ fontSize: 11, fill: '#227858' }}
-                />
-                <YAxis
-                  yAxisId="gas"
-                  orientation="right"
-                  domain={[0, 100]}
-                  unit="%"
-                  tick={{ fontSize: 11, fill: '#B7791F' }}
-                />
-                <Tooltip />
-                <Legend wrapperStyle={{ fontSize: '12px' }} />
-                <Line
-                  yAxisId="temp"
-                  type="monotone"
-                  dataKey="slurryC"
-                  name={isEn ? 'Slurry Temp (°C)' : 'ಸ್ಲರಿ ಉಷ್ಣಾಂಶ (°C)'}
-                  stroke="#227858"
-                  strokeWidth={2.2}
-                  dot={{ r: 3 }}
-                  isAnimationActive={false}
-                />
-                <Line
-                  yAxisId="gas"
-                  type="monotone"
-                  dataKey="gasTankPct"
-                  name={isEn ? 'Gas Level (%)' : 'ಅನಿಲ ಮಟ್ಟ (%)'}
-                  stroke="#E5A922"
-                  strokeWidth={2.2}
-                  dot={{ r: 3 }}
-                  isAnimationActive={false}
-                />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
+          const mapX = (index: number, total: number) => {
+            if (total <= 1) return padLeft + plotW / 2
+            return Number((padLeft + (index / (total - 1)) * plotW).toFixed(1))
+          }
+          const mapTempY = (tempC: number) => {
+            const clamped = Math.max(0, Math.min(45, tempC))
+            return Number((padTop + (1 - clamped / 45) * plotH).toFixed(1))
+          }
+          const mapGasY = (gasPct: number) => {
+            const clamped = Math.max(0, Math.min(100, gasPct))
+            return Number((padTop + (1 - clamped / 100) * plotH).toFixed(1))
+          }
+
+          const tempPoints = liveHistory
+            .map((pt, i) => `${mapX(i, liveHistory.length)},${mapTempY(pt.tempC)}`)
+            .join(' ')
+          const gasPoints = liveHistory
+            .map((pt, i) => `${mapX(i, liveHistory.length)},${mapGasY(pt.gasPct)}`)
+            .join(' ')
+
+          const activeSample =
+            hoveredIdx !== null && liveHistory[hoveredIdx]
+              ? liveHistory[hoveredIdx]
+              : liveHistory[liveHistory.length - 1] ?? null
+
+          const tempTicks = [0, 15, 30, 45]
+          const gasTicks = [0, 25, 50, 75, 100]
+          const firstPt = liveHistory[0]
+          const midPt =
+            liveHistory.length >= 3
+              ? liveHistory[Math.floor(liveHistory.length / 2)]
+              : null
+          const lastPt =
+            liveHistory.length >= 2
+              ? liveHistory[liveHistory.length - 1]
+              : null
+
+          return (
+            <div className="mt-6 rounded-2xl border border-stone-200/80 bg-white p-6 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-medium tracking-wider text-stone-400 uppercase">
+                    {isEn ? 'Live Trend Chart' : 'ಲೈವ್ ಪ್ರವೃತ್ತಿ ಗ್ರಾಫ್'}
+                  </p>
+                  <h2 className="mt-1 text-sm font-semibold text-[#18201B]">
+                    {isEn
+                      ? 'Slurry Temperature (°C) & Gas Tank Level (%)'
+                      : 'ಸ್ಲರಿ ಉಷ್ಣಾಂಶ (°C) ಮತ್ತು ಗ್ಯಾಸ್ ಟ್ಯಾಂಕ್ ಮಟ್ಟ (%)'}
+                  </h2>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {activeSample && (
+                    <span className="rounded-full border border-stone-200 bg-stone-50 px-3 py-1 font-mono text-[11px] text-[#18201B]">
+                      {activeSample.timestamp} · {activeSample.tempC.toFixed(1)}°C ·{' '}
+                      {activeSample.gasPct.toFixed(1)}% (ADC {activeSample.mqRawAdc})
+                    </span>
+                  )}
+                  <span className="rounded-full border border-stone-200 bg-stone-50 px-3 py-1 text-xs font-medium text-[#5C665E]">
+                    {liveHistory.length}{' '}
+                    {isEn
+                      ? liveHistory.length === 1
+                        ? 'sample'
+                        : 'samples'
+                      : 'ಮಾದರಿಗಳು'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="mt-4 w-full">
+                <svg
+                  viewBox={`0 0 ${chartWidth} ${chartHeight}`}
+                  className="block h-64 w-full select-none"
+                  role="img"
+                  aria-label="Live Slurry Temperature and Gas Tank Level trend chart"
+                >
+                  {/* Horizontal Grid Lines + Left Temp Axis (0-45°C) */}
+                  {tempTicks.map((tVal) => {
+                    const y = mapTempY(tVal)
+                    return (
+                      <g key={`temp-tick-${tVal}`}>
+                        <line
+                          x1={padLeft}
+                          y1={y}
+                          x2={chartWidth - padRight}
+                          y2={y}
+                          stroke="#DDE2DA"
+                          strokeDasharray="3 3"
+                          strokeWidth="1"
+                        />
+                        <text
+                          x={padLeft - 8}
+                          y={y + 3.5}
+                          textAnchor="end"
+                          fontSize="10.5"
+                          fill="#227858"
+                        >
+                          {tVal}°C
+                        </text>
+                      </g>
+                    )
+                  })}
+
+                  {/* Right Gas Level Axis (0-100%) */}
+                  {gasTicks.map((gVal) => {
+                    const y = mapGasY(gVal)
+                    return (
+                      <text
+                        key={`gas-tick-${gVal}`}
+                        x={chartWidth - padRight + 8}
+                        y={y + 3.5}
+                        textAnchor="start"
+                        fontSize="10.5"
+                        fill="#B7791F"
+                      >
+                        {gVal}%
+                      </text>
+                    )
+                  })}
+
+                  {/* Axes Borders */}
+                  <line
+                    x1={padLeft}
+                    y1={padTop}
+                    x2={padLeft}
+                    y2={chartHeight - padBottom}
+                    stroke="#DDE2DA"
+                    strokeWidth="1"
+                  />
+                  <line
+                    x1={chartWidth - padRight}
+                    y1={padTop}
+                    x2={chartWidth - padRight}
+                    y2={chartHeight - padBottom}
+                    stroke="#DDE2DA"
+                    strokeWidth="1"
+                  />
+                  <line
+                    x1={padLeft}
+                    y1={chartHeight - padBottom}
+                    x2={chartWidth - padRight}
+                    y2={chartHeight - padBottom}
+                    stroke="#DDE2DA"
+                    strokeWidth="1"
+                  />
+
+                  {/* X-Axis Timestamps */}
+                  {firstPt && (
+                    <text
+                      x={mapX(0, liveHistory.length)}
+                      y={chartHeight - 10}
+                      textAnchor={liveHistory.length === 1 ? 'middle' : 'start'}
+                      fontSize="10.5"
+                      fill="#5C665E"
+                    >
+                      {firstPt.timestamp}
+                    </text>
+                  )}
+                  {midPt && (
+                    <text
+                      x={mapX(Math.floor(liveHistory.length / 2), liveHistory.length)}
+                      y={chartHeight - 10}
+                      textAnchor="middle"
+                      fontSize="10.5"
+                      fill="#5C665E"
+                    >
+                      {midPt.timestamp}
+                    </text>
+                  )}
+                  {lastPt && (
+                    <text
+                      x={mapX(liveHistory.length - 1, liveHistory.length)}
+                      y={chartHeight - 10}
+                      textAnchor="end"
+                      fontSize="10.5"
+                      fill="#5C665E"
+                    >
+                      {lastPt.timestamp}
+                    </text>
+                  )}
+
+                  {/* Polylines (drawn when >= 2 samples) */}
+                  {liveHistory.length >= 2 && (
+                    <>
+                      <polyline
+                        fill="none"
+                        stroke="#227858"
+                        strokeWidth="2.4"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        points={tempPoints}
+                      />
+                      <polyline
+                        fill="none"
+                        stroke="#E5A922"
+                        strokeWidth="2.4"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        points={gasPoints}
+                      />
+                    </>
+                  )}
+
+                  {/* Active Point Dots + Hover Targets */}
+                  {liveHistory.map((pt, i) => {
+                    const cx = mapX(i, liveHistory.length)
+                    const cyTemp = mapTempY(pt.tempC)
+                    const cyGas = mapGasY(pt.gasPct)
+                    const isLatest = i === liveHistory.length - 1
+                    const isHovered = i === hoveredIdx
+
+                    return (
+                      <g key={pt.id}>
+                        {(isLatest || isHovered) && (
+                          <line
+                            x1={cx}
+                            y1={padTop}
+                            x2={cx}
+                            y2={chartHeight - padBottom}
+                            stroke="#5C665E"
+                            strokeOpacity="0.25"
+                            strokeDasharray="2 2"
+                          />
+                        )}
+                        <circle
+                          cx={cx}
+                          cy={cyTemp}
+                          r={isLatest || isHovered ? 4.5 : 3}
+                          fill="#227858"
+                          stroke="#FFFFFF"
+                          strokeWidth="1.5"
+                        />
+                        <circle
+                          cx={cx}
+                          cy={cyGas}
+                          r={isLatest || isHovered ? 4.5 : 3}
+                          fill="#E5A922"
+                          stroke="#FFFFFF"
+                          strokeWidth="1.5"
+                        />
+                        <rect
+                          x={cx - 10}
+                          y={padTop}
+                          width={20}
+                          height={plotH}
+                          fill="transparent"
+                          onMouseEnter={() => setHoveredIdx(i)}
+                          onMouseLeave={() => setHoveredIdx(null)}
+                        />
+                      </g>
+                    )
+                  })}
+
+                  {liveHistory.length === 0 && (
+                    <text
+                      x={chartWidth / 2}
+                      y={chartHeight / 2}
+                      textAnchor="middle"
+                      fontSize="12"
+                      fill="#5C665E"
+                    >
+                      {isEn
+                        ? 'Waiting for live ESP32 samples…'
+                        : 'ಲೈವ್ ESP32 ಮಾದರಿಗಳಿಗಾಗಿ ಕಾಯಲಾಗುತ್ತಿದೆ…'}
+                    </text>
+                  )}
+                </svg>
+              </div>
+
+              {/* Legend */}
+              <div className="mt-2 flex flex-wrap items-center justify-center gap-6 text-xs text-[#5C665E]">
+                <span className="inline-flex items-center gap-2">
+                  <span
+                    className="inline-block h-2.5 w-2.5 rounded-full bg-[#227858]"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {isEn ? 'Slurry Temp (°C)' : 'ಸ್ಲರಿ ಉಷ್ಣಾಂಶ (°C)'}
+                  </span>
+                </span>
+                <span className="inline-flex items-center gap-2">
+                  <span
+                    className="inline-block h-2.5 w-2.5 rounded-full bg-[#E5A922]"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {isEn ? 'Gas Level (%)' : 'ಅನಿಲ ಮಟ್ಟ (%)'}
+                  </span>
+                </span>
+              </div>
+            </div>
+          )
+        })()}
 
         {/* Weird-Situation Incident Log */}
         <div className="mt-6 overflow-hidden rounded-2xl border border-stone-200/80 bg-white shadow-sm">

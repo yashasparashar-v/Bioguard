@@ -2,9 +2,12 @@ import type {
   FlameStatus,
   Language,
   RuleEngineEvaluation,
+  TempTrend,
   TemperatureProbe,
 } from '../types/bioguard'
 import { TRANSLATIONS } from '../i18n/translations'
+
+export type LedColor = 'green' | 'yellow' | 'red'
 
 interface DigesterSceneSvgProps {
   language: Language
@@ -12,6 +15,10 @@ interface DigesterSceneSvgProps {
   probes: TemperatureProbe[]
   flameStatus: FlameStatus
   gasTankLevelPct?: number
+  liveTempC?: number
+  tempTrend?: TempTrend
+  mqAdcRaw?: number
+  ledColor?: LedColor
 }
 
 export function DigesterSceneSvg({
@@ -20,41 +27,85 @@ export function DigesterSceneSvg({
   probes,
   flameStatus,
   gasTankLevelPct = 78,
+  liveTempC,
+  tempTrend,
+  mqAdcRaw,
+  ledColor,
 }: DigesterSceneSvgProps) {
   const t = TRANSLATIONS[language].demo
   const slurryProbe = probes.find((p) => p.id === 'slurry_core') ?? probes[0]
   const ambientProbe = probes.find((p) => p.id === 'ambient_air') ?? probes[2]
+  const displayTempC =
+    liveTempC !== undefined && Number.isFinite(liveTempC)
+      ? liveTempC
+      : slurryProbe.valueC
   const tempDelta = Number(
-    (slurryProbe.valueC - slurryProbe.previousWindowC).toFixed(1),
+    (displayTempC - slurryProbe.previousWindowC).toFixed(1),
   )
-  const tempArrow = tempDelta <= -0.5 ? ' ↓' : tempDelta >= 0.4 ? ' ↑' : ''
+  const tempArrow =
+    tempTrend === 'down' || tempDelta <= -0.3
+      ? ' ↓'
+      : tempTrend === 'up' || tempDelta >= 0.3
+        ? ' ↑'
+        : ' →'
 
-  const isCold = (ambientProbe?.valueC ?? 25) < 18
-  const isAction = evaluation.farmerStatus === 'RED'
-  const isCheck = evaluation.farmerStatus === 'YELLOW'
-  const isNormal = evaluation.farmerStatus === 'GREEN'
+  const resolvedLedColor: LedColor =
+    ledColor ??
+    (evaluation.farmerStatus === 'RED'
+      ? 'red'
+      : evaluation.farmerStatus === 'YELLOW'
+        ? 'yellow'
+        : 'green')
 
-  const slurryDotColor = isAction
-    ? '#D95B43'
-    : isCheck && tempDelta <= -0.5
-      ? '#E5A922'
-      : '#2E8B63'
+  const isAction = resolvedLedColor === 'red'
+  const isCheck = resolvedLedColor === 'yellow'
+  const isNormal = resolvedLedColor === 'green'
+  const isCold = (ambientProbe?.valueC ?? 25) < 18 || displayTempC < 28
 
-  const pressureDotColor =
-    evaluation.gasAvailability === 'LOW'
+  const isTempInvalid = displayTempC < -10 || displayTempC > 85
+  const slurryDotColor =
+    isTempInvalid || displayTempC < 22
       ? '#D95B43'
-      : evaluation.gasAvailability === 'STOVE_USE'
+      : displayTempC < 28 || displayTempC > 35
         ? '#E5A922'
         : '#2E8B63'
 
-  const pressureLabel =
-    evaluation.gasAvailability === 'LOW'
-      ? t.sceneLabels.pressureLow
-      : evaluation.gasAvailability === 'STOVE_USE'
-        ? t.sceneLabels.pressureStoveUse
-        : t.sceneLabels.pressureStable
+  const isMqFault =
+    mqAdcRaw !== undefined && (mqAdcRaw <= 0 || mqAdcRaw >= 4095)
+  const gasDotColor =
+    isMqFault || (isAction && evaluation.gasAvailability === 'LOW')
+      ? '#D95B43'
+      : evaluation.gasAvailability === 'LOW' ||
+          evaluation.gasAvailability === 'STOVE_USE'
+        ? '#E5A922'
+        : '#2E8B63'
 
   const isKn = language === 'kn'
+
+  const gasPillLabel =
+    mqAdcRaw !== undefined
+      ? evaluation.gasAvailability === 'STOVE_USE'
+        ? isKn
+          ? `ಒಲೆ · ${mqAdcRaw} ADC`
+          : `Stove · ${mqAdcRaw} ADC`
+        : isKn
+          ? `ಗ್ಯಾಸ್: ${mqAdcRaw} ADC`
+          : `Gas: ${mqAdcRaw} ADC`
+      : evaluation.gasAvailability === 'LOW'
+        ? t.sceneLabels.pressureLow
+        : evaluation.gasAvailability === 'STOVE_USE'
+          ? t.sceneLabels.pressureStoveUse
+          : t.sceneLabels.pressureStable
+
+  const bioguardNodeDotColor = isAction
+    ? '#D95B43'
+    : isCheck
+      ? '#E5A922'
+      : '#36A171'
+
+  const coldLineColor = displayTempC < 28 || isAction ? '#EA8F7F' : '#53B883'
+  const flameLineColor =
+    evaluation.gasAvailability === 'LOW' || isAction ? '#EA8F7F' : '#53B883'
 
   const clampedGasPct = Math.max(0, Math.min(100, Math.round(gasTankLevelPct)))
   const burnerMinutes = Math.round(clampedGasPct * 0.9)
@@ -263,10 +314,10 @@ export function DigesterSceneSvg({
             />
           </g>
 
-          {/* Gas tank level pill */}
-          <g transform={isKn ? 'translate(376, 68)' : 'translate(388, 68)'}>
+          {/* Gas tank level pill (Synthetic / Estimated) */}
+          <g transform={isKn ? 'translate(358, 68)' : 'translate(370, 68)'}>
             <rect
-              width={isKn ? 208 : 188}
+              width={isKn ? 244 : 224}
               height="28"
               rx="12"
               fill="#F5F7F4"
@@ -276,13 +327,13 @@ export function DigesterSceneSvg({
             <text
               x="27"
               y="18.5"
-              fontSize="12.5"
+              fontSize="12"
               fontWeight="600"
               fill="#18201B"
             >
               {isKn
-                ? `ಗ್ಯಾಸ್ ಟ್ಯಾಂಕ್: ${clampedGasPct}% (~${burnerMinutes}m)`
-                : `Gas tank: ${clampedGasPct}% (~${burnerMinutes}m)`}
+                ? `ಅಂದಾಜು ಟ್ಯಾಂಕ್: ${clampedGasPct}% (~${burnerMinutes}m)`
+                : `Gas tank (Est.): ${clampedGasPct}% (~${burnerMinutes}m)`}
             </text>
           </g>
 
@@ -351,7 +402,7 @@ export function DigesterSceneSvg({
             y1="38"
             x2="345"
             y2="258"
-            stroke="#EA8F7F"
+            stroke={coldLineColor}
             strokeWidth="2"
             strokeDasharray="6 6"
           />
@@ -360,7 +411,7 @@ export function DigesterSceneSvg({
             y1="44"
             x2="345"
             y2="292"
-            stroke="#EA8F7F"
+            stroke={flameLineColor}
             strokeWidth="2"
             strokeDasharray="6 6"
           />
@@ -369,7 +420,7 @@ export function DigesterSceneSvg({
             y1="44"
             x2="650"
             y2="145"
-            stroke="#EA8F7F"
+            stroke={flameLineColor}
             strokeWidth="2"
             strokeDasharray="6 6"
           />
@@ -449,22 +500,22 @@ export function DigesterSceneSvg({
               fontWeight="600"
               fill="#18201B"
             >
-              {t.sceneLabels.slurry} {slurryProbe.valueC.toFixed(1)} °C{tempArrow}
+              {t.sceneLabels.slurry} {displayTempC.toFixed(1)} °C{tempArrow}
             </text>
           </g>
 
-          {/* Pressure inside Tank */}
+          {/* Gas / MQ Sensor inside Tank */}
           <g transform="translate(216, 280)">
             <rect width="194" height="32" rx="16" fill="#F5F7F4" />
-            <circle cx="17" cy="16" r="5.5" fill={pressureDotColor} />
+            <circle cx="17" cy="16" r="5.5" fill={gasDotColor} />
             <text
               x="30"
               y="20.5"
-              fontSize="13.5"
+              fontSize="13"
               fontWeight="600"
               fill="#18201B"
             >
-              {pressureLabel}
+              {gasPillLabel}
             </text>
           </g>
 
@@ -498,7 +549,7 @@ export function DigesterSceneSvg({
               fill="#F5F7F4"
               stroke="#D8DFD6"
             />
-            <circle cx="16" cy="15" r="5" fill="#C9953B" />
+            <circle cx="16" cy="15" r="5" fill={bioguardNodeDotColor} />
             <text
               x="29"
               y="19.5"

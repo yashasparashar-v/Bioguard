@@ -79,6 +79,7 @@ export interface Translations {
       tempLow: string
       tempDropping: string
       tempNormal: string
+      tempWarm: string
       tankLow: string
       tankModerate: string
       tankGood: string
@@ -223,14 +224,15 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       currentReadings: {
         title: 'Current Readings',
         warmthLabel: 'Digester Warmth',
-        pressureLabel: 'Gas Pressure',
-        gasInTankLabel: 'Gas in Tank (Est.)',
+        pressureLabel: 'Gas Sensor (MQ)',
+        gasInTankLabel: 'Gas Chamber Qty (Est.)',
         pressureOk: 'Normal',
         pressureLow: 'Low',
         pressureStoveActive: 'Stove active',
         tempLow: 'Low',
         tempDropping: 'Dropping',
         tempNormal: 'Normal',
+        tempWarm: 'Warm',
         tankLow: 'Low',
         tankModerate: 'Moderate',
         tankGood: 'Good',
@@ -405,14 +407,15 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       currentReadings: {
         title: 'ಪ್ರಸ್ತುತ ಮಾಹಿತಿ',
         warmthLabel: 'ಗುಂಡಿಯ ಉಷ್ಣತೆ',
-        pressureLabel: 'ಅನಿಲದ ಒತ್ತಡ',
-        gasInTankLabel: 'ಅಂದಾಜು ಗ್ಯಾಸ್ ಸಂಗ್ರಹ',
+        pressureLabel: 'ಗ್ಯಾಸ್ ಸೆನ್ಸರ್ (MQ)',
+        gasInTankLabel: 'ಗ್ಯಾಸ್ ಸಂಗ್ರಹ ಪ್ರಮಾಣ (ಅಂದಾಜು)',
         pressureOk: 'ಸಾಮಾನ್ಯ',
         pressureLow: 'ಕಡಿಮೆ',
         pressureStoveActive: 'ಒಲೆ ಬಳಕೆ',
         tempLow: 'ಕಡಿಮೆ',
         tempDropping: 'ಇಳಿಕೆಯಲ್ಲಿದೆ',
         tempNormal: 'ಸಾಮಾನ್ಯ',
+        tempWarm: 'ಬೆಚ್ಚಗೆ',
         tankLow: 'ಕಡಿಮೆ',
         tankModerate: 'ಮಧ್ಯಮ',
         tankGood: 'ಚೆನ್ನಾಗಿದೆ',

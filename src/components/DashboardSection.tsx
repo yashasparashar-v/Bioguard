@@ -33,7 +33,7 @@ import {
   evaluateLiveHardwareReading,
 } from '../engine/ruleEngine'
 import { TRANSLATIONS } from '../i18n/translations'
-import { DigesterSceneSvg } from './DigesterSceneSvg'
+import { DigesterSceneSvg, type LedColor } from './DigesterSceneSvg'
 
 interface DashboardSectionProps {
   language: Language
@@ -284,7 +284,10 @@ export function DashboardSection({
   const evaluation = useMemo(() => {
     if (liveHardwareMode && liveReading) {
       return evaluateLiveHardwareReading({
-        reading: liveReading,
+        reading: {
+          ...liveReading,
+          slurryTempC: liveReading.rawSlurryTempC,
+        },
         previousState: previousLiveStateRef.current,
         stoveSession,
         phCheck: phCheck.isDemoSample ? undefined : phCheck,
@@ -555,38 +558,63 @@ export function DashboardSection({
     URL.revokeObjectURL(url)
   }
 
-  const isGreen = evaluation.farmerStatus === 'GREEN'
-  const isYellow = evaluation.farmerStatus === 'YELLOW'
-  const isRed = evaluation.farmerStatus === 'RED'
+  const ledColor: LedColor = evaluation.ledColor
+  const isGreen = ledColor === 'green'
+  const isYellow = ledColor === 'yellow'
+  const isRed = ledColor === 'red'
+  const effectiveFlameStatus =
+    liveHardwareMode && liveReading
+      ? isRed || evaluation.gasAvailability === 'LOW'
+        ? 'Weak'
+        : 'Good'
+      : flameStatus
 
   const deltaKpa = Number(
     (activePressure.currentKpa - activePressure.taredBaselineKpa).toFixed(2),
   )
 
   const coreProbe = activeProbes[0]
+  const liveTempC =
+    liveHardwareMode && liveReading
+      ? liveReading.rawSlurryTempC
+      : coreProbe.valueC
   const coreTempDelta = Number(
-    (coreProbe.valueC - coreProbe.previousWindowC).toFixed(1),
+    (liveTempC - coreProbe.previousWindowC).toFixed(1),
   )
 
   const tempBadge =
-    coreProbe.valueC < thresholds.lowTempThresholdC
+    liveTempC > 35
       ? {
-          label: t.currentReadings.tempLow,
-          className: 'bg-[#D95B43]/12 text-[#B8412B]',
+          label: t.currentReadings.tempWarm,
+          className: 'bg-[#E5A922]/15 text-[#9A6B06]',
         }
-      : coreTempDelta <= -thresholds.tempDropThresholdC
+      : liveTempC <= 25.0
         ? {
-            label: t.currentReadings.tempDropping,
-            className: 'bg-[#E5A922]/15 text-[#9A6B06]',
+            label: t.currentReadings.tempLow,
+            className: 'bg-[#D95B43]/12 text-[#B8412B]',
           }
-        : {
-            label: t.currentReadings.tempNormal,
-            className: 'bg-[#2E8B63]/12 text-[#1E6B4B]',
-          }
+        : liveTempC <= 27.0
+          ? {
+              label: t.currentReadings.tempLow,
+              className: 'bg-[#E5A922]/15 text-[#9A6B06]',
+            }
+          : coreTempDelta <= -thresholds.tempDropThresholdC
+            ? {
+                label: t.currentReadings.tempDropping,
+                className: 'bg-[#E5A922]/15 text-[#9A6B06]',
+              }
+            : {
+                label: t.currentReadings.tempNormal,
+                className: 'bg-[#2E8B63]/12 text-[#1E6B4B]',
+              }
 
   const isPressureLow = evaluation.gasAvailability === 'LOW'
   const isStoveActive = evaluation.gasAvailability === 'STOVE_USE'
-  const pressureValue = `${activePressure.currentKpa.toFixed(2)} kPa`
+  const liveMqAdc =
+    liveHardwareMode && liveReading
+      ? liveReading.rawMqAdc
+      : Math.round(520 + (baseScenario.gasTankLevelPct / 100) * 2600)
+  const gasSensorValue = `${liveMqAdc} ADC`
   const pressureBadge = isPressureLow
     ? {
         label: t.currentReadings.pressureLow,
@@ -629,13 +657,13 @@ export function DashboardSection({
     {
       id: 'warmth',
       label: t.currentReadings.warmthLabel,
-      value: `${coreProbe.valueC.toFixed(1)} °C`,
+      value: `${liveTempC.toFixed(1)} °C`,
       badge: tempBadge,
     },
     {
       id: 'pressure',
       label: t.currentReadings.pressureLabel,
-      value: pressureValue,
+      value: gasSensorValue,
       badge: pressureBadge,
     },
     {
@@ -786,8 +814,16 @@ export function DashboardSection({
             language={language}
             evaluation={evaluation}
             probes={activeProbes}
-            flameStatus={flameStatus}
+            flameStatus={effectiveFlameStatus}
             gasTankLevelPct={activeGasTankLevelPct}
+            liveTempC={liveTempC}
+            tempTrend={
+              liveHardwareMode && liveReading
+                ? liveReading.tempTrend
+                : undefined
+            }
+            mqAdcRaw={liveMqAdc}
+            ledColor={ledColor}
           />
         </div>
 

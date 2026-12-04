@@ -1,8 +1,17 @@
 import type {
   LiveHardwareReading,
   PressureReading,
+  TechnicianState,
   TemperatureProbe,
 } from '../types/bioguard'
+import { evaluateLiveHardwareReading } from '../engine/ruleEngine'
+import {
+  LAST_ORANGE_ALERT_STORAGE_KEY,
+  LAST_RED_ALERT_STORAGE_KEY,
+  ORANGE_ALERT_COOLDOWN_MS,
+  RED_ALERT_COOLDOWN_MS,
+  sendTelegramAnalysis,
+} from '../utils/telegramAlert'
 
 export interface HardwarePacket {
   deviceId: string
@@ -17,6 +26,8 @@ export interface HardwarePacket {
   lastFedAt?: string | null
 }
 
+export type Esp32SystemStatus = 'NORMAL' | 'CHECK_ADJUST' | 'ACTION_NEEDED'
+
 export interface TelemetryReading extends LiveHardwareReading {
   rawSlurryTempC: number
   rawGasTankLevelPct: number
@@ -27,6 +38,8 @@ export interface TelemetryReading extends LiveHardwareReading {
   sampleMinutes: number
   endpointLabel: string
   receivedAtMs: number
+  systemStatus?: Esp32SystemStatus
+  isTemperatureNull?: boolean
   connectionError?: string | null
   rawResponsePreview?: string | null
   lastRawResponse?: string | null
@@ -337,6 +350,15 @@ function resolveEndpointLabel(endpoint: string): string {
   }
 }
 
+function parseSystemStatus(raw: unknown): Esp32SystemStatus | undefined {
+  if (typeof raw !== 'string') return undefined
+  const normalized = raw.trim().toUpperCase()
+  if (normalized === 'NORMAL') return 'NORMAL'
+  if (normalized === 'CHECK_ADJUST') return 'CHECK_ADJUST'
+  if (normalized === 'ACTION_NEEDED') return 'ACTION_NEEDED'
+  return undefined
+}
+
 function buildHardwareTelemetry(args: {
   slurryTempC: number
   previousSlurryTempC: number
@@ -350,6 +372,8 @@ function buildHardwareTelemetry(args: {
   lastFedAt: string | null
   timestamp: string
   receivedAtMs: number
+  systemStatus?: Esp32SystemStatus
+  isTemperatureNull?: boolean
 }): TelemetryReading {
   const delta = args.slurryTempC - args.previousSlurryTempC
   const tempTrend = delta >= 0.3 ? 'up' : delta <= -0.3 ? 'down' : 'flat'
@@ -376,6 +400,8 @@ function buildHardwareTelemetry(args: {
     lastFedAt: args.lastFedAt,
     timestamp: args.timestamp,
     receivedAtMs: args.receivedAtMs,
+    systemStatus: args.systemStatus,
+    isTemperatureNull: args.isTemperatureNull,
     source: 'hardware',
   }
 }
@@ -557,15 +583,17 @@ function parseJsonTelemetry(
               ? obj.pressure
               : null
 
+  const systemStatus = parseSystemStatus(
+    obj.system_status ?? obj.systemStatus,
+  )
+
   const gasPressure: 'OK' | 'LOW' = rawPressureStr
     ? /low|weak|drop/i.test(rawPressureStr)
       ? 'LOW'
       : 'OK'
-    : kpaVal !== undefined
-      ? taredBaselineKpa - kpaVal >= 0.3
-        ? 'LOW'
-        : 'OK'
-      : gasTankLevelPct < 25
+    : systemStatus === 'NORMAL'
+      ? 'OK'
+      : pressureKpa < 1.2
         ? 'LOW'
         : 'OK'
 
@@ -588,6 +616,8 @@ function parseJsonTelemetry(
         ? obj.timestamp
         : nowStamp,
     receivedAtMs,
+    systemStatus,
+    isTemperatureNull: hasNullTemperature,
   })
 }
 
@@ -1026,6 +1056,114 @@ async function fetchEsp32WithFallback(
   return firstAttempt
 }
 
+let lastLiveTechState: TechnicianState | null = null
+const alertMemoryTs: Record<string, number | null> = {
+  [LAST_ORANGE_ALERT_STORAGE_KEY]: null,
+  [LAST_RED_ALERT_STORAGE_KEY]: null,
+}
+
+function getLastAlertTs(storageKey: string): number | null {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    const raw = window.localStorage.getItem(storageKey)
+    if (raw) {
+      const parsed = Number(raw)
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return parsed
+      }
+    }
+    return null
+  }
+  return alertMemoryTs[storageKey] ?? null
+}
+
+function saveLastAlertTs(storageKey: string, ts: number): void {
+  alertMemoryTs[storageKey] = ts
+  if (typeof window !== 'undefined' && window.localStorage) {
+    window.localStorage.setItem(storageKey, String(ts))
+  }
+}
+
+function clearAllAlertLocks(): void {
+  alertMemoryTs[LAST_ORANGE_ALERT_STORAGE_KEY] = null
+  alertMemoryTs[LAST_RED_ALERT_STORAGE_KEY] = null
+  if (typeof window !== 'undefined' && window.localStorage) {
+    window.localStorage.removeItem(LAST_ORANGE_ALERT_STORAGE_KEY)
+    window.localStorage.removeItem(LAST_RED_ALERT_STORAGE_KEY)
+  }
+}
+
+function maybeDispatchLiveTelegramAlert(reading: TelemetryReading): void {
+  if (reading.source !== 'hardware') return
+
+  const evalResult = evaluateLiveHardwareReading({
+    reading,
+    previousState: lastLiveTechState,
+    stoveSession: { active: false, startedAt: null, expiresAt: null },
+  })
+  lastLiveTechState = evalResult.technicianState
+
+  const ledColor: 'green' | 'yellow' | 'red' =
+    evalResult.farmerStatus === 'RED'
+      ? 'red'
+      : evalResult.farmerStatus === 'YELLOW'
+        ? 'yellow'
+        : 'green'
+
+  if (
+    ledColor === 'green' &&
+    reading.rawSlurryTempC > 27.0 &&
+    evalResult.gasAvailability === 'GOOD'
+  ) {
+    if (
+      getLastAlertTs(LAST_ORANGE_ALERT_STORAGE_KEY) !== null ||
+      getLastAlertTs(LAST_RED_ALERT_STORAGE_KEY) !== null
+    ) {
+      console.log(
+        '[BIOGUARD Telegram] State GREEN (> 27.0°C), clearing alert cooldown locks',
+      )
+    }
+    clearAllAlertLocks()
+    return
+  }
+
+  if (ledColor !== 'yellow' && ledColor !== 'red') {
+    return
+  }
+
+  const storageKey =
+    ledColor === 'red'
+      ? LAST_RED_ALERT_STORAGE_KEY
+      : LAST_ORANGE_ALERT_STORAGE_KEY
+  const cooldownMs =
+    ledColor === 'red' ? RED_ALERT_COOLDOWN_MS : ORANGE_ALERT_COOLDOWN_MS
+
+  const now = Date.now()
+  const lastAlertTs = getLastAlertTs(storageKey)
+  if (lastAlertTs !== null && now - lastAlertTs < cooldownMs) {
+    console.log(
+      `[BIOGUARD Telegram] Cooldown active for ${ledColor.toUpperCase()} (${storageKey}), skipping`,
+    )
+    return
+  }
+
+  // Persist timestamp BEFORE awaiting fetch so it never double-fires
+  saveLastAlertTs(storageKey, now)
+  console.log(
+    `[BIOGUARD Telegram] Triggering ${ledColor.toUpperCase()} auto-alert (temp=${reading.rawSlurryTempC.toFixed(1)}°C, gas=${reading.rawMqAdc})`,
+  )
+
+  void sendTelegramAnalysis({
+    farmerStatus: evalResult.farmerStatus,
+    slurryTempC: reading.rawSlurryTempC,
+    mqRawAdc: reading.rawMqAdc,
+    gasTankLevelPct: reading.gasTankLevelPct,
+    diagnosis: evalResult.whyEn,
+    recommendedAction: evalResult.actionEn,
+    source: reading.source,
+    timestamp: reading.timestamp,
+  })
+}
+
 export async function readTelemetryReading(
   stepIndex: number,
   endpointOverride?: string,
@@ -1043,6 +1181,7 @@ export async function readTelemetryReading(
     receivedAtMs,
   )
   if (outcome.telemetry) {
+    maybeDispatchLiveTelegramAlert(outcome.telemetry)
     return outcome.telemetry
   }
 
